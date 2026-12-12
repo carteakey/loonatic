@@ -1,4 +1,5 @@
 import { useStore } from '../../store/ledger';
+import LoonaticMark from './LoonaticMark';
 
 const PRIMARY_NAV = [
   { id: 'dashboard',    label: 'Dashboard' },
@@ -20,7 +21,10 @@ export default function Sidebar() {
   return (
     <aside className="app-sidebar">
       <div className="logo">
-        <div className="logo-text">Loonatic</div>
+        <div className="logo-text">
+          <LoonaticMark size={20} />
+          <span>Loonatic</span>
+        </div>
       </div>
 
       <nav>

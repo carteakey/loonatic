@@ -2,11 +2,14 @@
 
 Loonatic uses a brutalist, finance-terminal visual system: dense information, hard rules, minimal ornament, and teal only where action or positive signal needs emphasis.
 
-## Logo
+## Logo & Icon
 
-Primary logo asset:
+Primary brand assets:
 
-- `assets/loonatic-logo.png`
+- `assets/loonatic-logo.png` — horizontal lockup
+- `assets/loonatic-icon.svg` — vector mark (geometric loon + polygonal loonie ring + rising bars)
+- `assets/loonatic-icon.png` — 512×512 square app icon
+- `frontend/public/favicon.svg`, `favicon.ico`, `apple-touch-icon.png` — browser/touch icons (SVG favicon adapts to dark/light color scheme)
 
 Use the logo on off-white, white, or near-black backgrounds. Keep clear space around the full logo equal to at least the height of the capital `L` in the wordmark. Do not add shadows, gradients, outlines, glow effects, or extra slogans.
 

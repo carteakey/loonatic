@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api } from '../../api/client';
 import { useStore } from '../../store/ledger';
+import LoonaticMark from '../layout/LoonaticMark';
 
 export default function Login() {
   const [password, setPassword] = useState('');
@@ -28,7 +29,10 @@ export default function Login() {
   return (
     <div className="login-page">
       <div className="login-card">
-        <h1>Loonatic</h1>
+        <div className="login-brand">
+          <LoonaticMark size={28} />
+          <h1>Loonatic</h1>
+        </div>
         <p className="tag">Your Ledger · Locally Held</p>
 
         {error && <div className="err">{error.toUpperCase()}</div>}
