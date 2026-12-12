@@ -61,7 +61,10 @@ export default function Dashboard() {
     <>
       {/* Hero net worth */}
       <div className="hero-stat">
-        <div className="l">Account Balance</div>
+        <div className="hero-stat-top">
+          <div className="l">Account Balance</div>
+          <span className="mint-stamp">CAD · Local Ledger</span>
+        </div>
         <div className="v">{formatMoney(kpis.account_balance ?? kpis.net_worth, 'CAD', hideBalances)}</div>
         <div className="d">
           Income {formatMoney(kpis.income, 'CAD', hideBalances)} · Expenses {formatMoney(kpis.expenses, 'CAD', hideBalances)} · Savings {kpis.savings_rate}%
@@ -177,7 +180,7 @@ export default function Dashboard() {
                   cursor={{ fill: 'var(--hover)' }}
                   formatter={(v) => [formatMoney(v, 'CAD', hideBalances), 'Spent']}
                 />
-                <Bar dataKey="amount" fill="var(--ink)" animationDuration={200} />
+                <Bar dataKey="amount" fill="var(--accent)" animationDuration={200} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -208,7 +211,7 @@ function EmptyState() {
     <div style={{ padding: 'var(--sp-8) 0', textAlign: 'center' }}>
       <div className="label mb-3">No Data</div>
       <h2 style={{ fontFamily: 'var(--font-mono)', fontSize: 28, fontWeight: 700, marginBottom: 'var(--sp-4)', letterSpacing: '-0.01em' }}>
-        Import transactions to begin.
+        Quiet lake. Import transactions to begin.
       </h2>
       <button type="button" className="btn btn-primary" onClick={() => setView('import')}>Import Data →</button>
     </div>

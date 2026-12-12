@@ -397,7 +397,7 @@ export default function Planning() {
                   cursor={{ stroke: 'var(--ink)', strokeDasharray: '2 2' }}
                   formatter={(v) => [formatCurrency(v), 'Net Worth']}
                 />
-                <Line type="monotone" dataKey="amount" stroke="var(--ink)" strokeWidth={2} dot={false} animationDuration={200} />
+                <Line type="monotone" dataKey="amount" stroke="var(--brass)" strokeWidth={2} dot={false} animationDuration={200} />
               </LineChart>
             </ResponsiveContainer>
           </div>

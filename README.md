@@ -1,6 +1,6 @@
 # Loonatic
 
-Loonatic is a privacy-first, self-hosted, AI-native personal finance dashboard tailored for Canadians. Brutalist-minimalist UI with a teal accent, Bloomberg-terminal density, and a full command palette — built for speed, automated data ingestion, and conversational querying of your own ledger.
+Loonatic is a privacy-first, self-hosted, AI-native personal finance dashboard tailored for Canadians. Mint Press brutalist UI—banknote cotton paper & night-lake obsidian, boreal teal & loonie brass accents, Bloomberg-terminal density, and a full command palette—built for speed, automated data ingestion, and conversational querying of your own ledger.
 
 <p align="center">
   <img src="assets/loonatic-logo.png" width="420" alt="Loonatic logo" />
@@ -39,7 +39,7 @@ Loonatic is a privacy-first, self-hosted, AI-native personal finance dashboard t
 
 - **Backend**: Python 3.12, FastAPI, SQLAlchemy, SQLite.
 - **Frontend**: React 19, Vite, Zustand, Recharts. Inter + JetBrains Mono.
-- **Design**: brutalist minimalist. 1px hard rules, zero radii, zero shadows, teal accent.
+- **Design**: Mint Press brutalism—Night Lake (`#0B0F0E`) & Cotton Paper (`#F5F2E9`), Boreal Teal + Loonie Brass accents, 1px double-ledger rules, chamfered loonie corners, zero blur shadows. See [docs/style-guide.md](docs/style-guide.md).
 
 ## 🚀 Getting Started
 

@@ -653,7 +653,7 @@ export default function Transactions() {
           </tbody>
         </table>
         {transactionsLoading && <div className="loading label" style={{ padding: 'var(--sp-4)' }}>Loading...</div>}
-        {!transactionsLoading && transactions.length === 0 && <div className="label" style={{ padding: 'var(--sp-5)' }}>No transactions match.</div>}
+        {!transactionsLoading && transactions.length === 0 && <div className="label" style={{ padding: 'var(--sp-5)' }}>Quiet lake — no transactions match.</div>}
       </div>
 
       <div className="pager">

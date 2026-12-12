@@ -22,9 +22,10 @@ export default function Sidebar() {
     <aside className="app-sidebar">
       <div className="logo">
         <div className="logo-text">
-          <LoonaticMark size={20} />
-          <span>Loonatic</span>
+          <LoonaticMark size={22} />
+          <span>Loon<span className="logo-wordmark-tail">atic</span></span>
         </div>
+        <div className="logo-sub">CAD · Mint Press</div>
       </div>
 
       <nav>

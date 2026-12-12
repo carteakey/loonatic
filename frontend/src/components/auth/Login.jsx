@@ -30,10 +30,13 @@ export default function Login() {
     <div className="login-page">
       <div className="login-card">
         <div className="login-brand">
-          <LoonaticMark size={28} />
-          <h1>Loonatic</h1>
+          <div className="login-brand-lockup">
+            <LoonaticMark size={28} />
+            <h1>Loon<span className="logo-wordmark-tail">atic</span></h1>
+          </div>
+          <span className="mint-stamp">CAD · SQLITE</span>
         </div>
-        <p className="tag">Your Ledger · Locally Held</p>
+        <p className="tag">Your Ledger · Minted Locally</p>
 
         {error && <div className="err">{error.toUpperCase()}</div>}
 
@@ -46,7 +49,7 @@ export default function Login() {
           autoFocus
         />
         <button type="button" className="btn btn-primary" onClick={handleLogin} disabled={loading}>
-          {loading ? 'Authenticating…' : 'Enter →'}
+          {loading ? 'Authenticating…' : 'Unlock Ledger →'}
         </button>
       </div>
     </div>

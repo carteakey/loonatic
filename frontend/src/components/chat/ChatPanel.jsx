@@ -40,7 +40,7 @@ export default function ChatPanel() {
     <div className={`chat-panel ${chatOpen ? 'open' : ''}`}>
       <div className="chat-header">
         <div>
-          <div className="ch-title">Chat</div>
+          <div className="ch-title">Ask Loonatic</div>
           {modelLabel && <div className="ch-model">{modelLabel}</div>}
         </div>
         <div style={{ display: 'flex', gap: 'var(--sp-2)' }}>
@@ -74,13 +74,13 @@ export default function ChatPanel() {
         )}
         {chatMessages.map((msg, i) => (
           <div key={i} className={`chat-msg ${msg.role}`}>
-            <div className="role">{msg.role === 'user' ? '&gt; You' : '&#8226; Assistant'}</div>
+            <div className="role">{msg.role === 'user' ? '> You' : '● Loonatic'}</div>
             <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
           </div>
         ))}
         {chatLoading && (
           <div className="chat-msg loading">
-            <div className="role">&#8226; Assistant</div>
+            <div className="role">● Loonatic</div>
             <div className="num">...</div>
           </div>
         )}

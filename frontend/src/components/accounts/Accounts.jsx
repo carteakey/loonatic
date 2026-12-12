@@ -27,7 +27,7 @@ function syncStatus(acct) {
     return { color: 'var(--neg)', label: `Sync error: ${acct.last_sync_error}`, symbol: '●' };
   }
   if (acct.stale_reason) {
-    return { color: '#F59E0B', label: `Stale: ${acct.stale_reason}`, symbol: '●' };
+    return { color: 'var(--warn)', label: `Stale: ${acct.stale_reason}`, symbol: '●' };
   }
   if (acct.last_sync_at) {
     return { color: 'var(--pos)', label: 'Synced', symbol: '●' };
