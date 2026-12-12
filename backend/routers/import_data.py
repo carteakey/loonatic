@@ -122,6 +122,86 @@ async def import_csv(
 
 # ─── Wealthsimple Import ────────────────────────────────────────────
 
+_WS_INVESTMENT_TYPES = {
+    AccountType.TFSA,
+    AccountType.RRSP,
+    AccountType.FHSA,
+    AccountType.MARGIN,
+    AccountType.CRYPTO,
+}
+
+
+def _infer_wealthsimple_account_type(type_hint: str, name_hint: str = "") -> AccountType:
+    combined = f"{type_hint} {name_hint}".strip().lower()
+    if "credit" in combined or "visa" in combined:
+        return AccountType.CREDIT_CARD
+    if "chequing" in combined or "checking" in combined or "cash" in combined:
+        return AccountType.CHEQUING
+    if "tfsa" in combined:
+        return AccountType.TFSA
+    if "rrsp" in combined:
+        return AccountType.RRSP
+    if "fhsa" in combined:
+        return AccountType.FHSA
+    if "crypto" in combined:
+        return AccountType.CRYPTO
+    if "non-registered" in combined or "non registered" in combined or "margin" in combined:
+        return AccountType.MARGIN
+    if "saving" in combined:
+        return AccountType.SAVINGS
+    return AccountType.OTHER
+
+
+def _resolve_wealthsimple_account(
+    db: Session,
+    cache: dict[str, Account],
+    *,
+    account_id_hint: str = "",
+    account_name_hint: str = "",
+    account_type_hint: str = "",
+    currency: str = "CAD",
+) -> Account | None:
+    """Find or create a Wealthsimple Account for an imported holding or activity row."""
+    acct_id_hint = (account_id_hint or "").strip()
+    acct_name_hint = (account_name_hint or "").strip()
+    acct_type_hint = (account_type_hint or "").strip()
+    if not (acct_id_hint or acct_name_hint or acct_type_hint):
+        return None
+
+    key = acct_id_hint or f"{acct_type_hint}:{acct_name_hint}".lower()
+    external_id = f"ws:{key}"
+    if external_id in cache:
+        return cache[external_id]
+
+    existing = db.query(Account).filter(Account.external_id == external_id).first()
+    if existing:
+        cache[external_id] = existing
+        return existing
+
+    acct_type = _infer_wealthsimple_account_type(acct_type_hint, acct_name_hint)
+    if acct_name_hint and acct_type_hint and acct_name_hint.lower() != acct_type_hint.lower():
+        display_name = f"{acct_type_hint} — {acct_name_hint}"
+    else:
+        display_name = acct_name_hint or acct_type_hint or acct_id_hint
+    if acct_id_hint and acct_id_hint not in display_name and acct_id_hint != "credit-card":
+        display_name = f"{display_name} ({acct_id_hint})"
+
+    account = Account(
+        institution="Wealthsimple",
+        name=display_name[:200],
+        account_type=acct_type,
+        currency=currency if currency in {"CAD", "USD"} else "CAD",
+        balance=0.0,
+        on_budget=acct_type not in _WS_INVESTMENT_TYPES,
+        source=DataSource.WEALTHSIMPLE,
+        external_id=external_id,
+    )
+    db.add(account)
+    db.flush()
+    cache[external_id] = account
+    return account
+
+
 @router.post("/wealthsimple")
 async def import_wealthsimple(
     file: UploadFile = File(...),
@@ -138,6 +218,7 @@ async def import_wealthsimple(
 
     rows = list(reader)
     ws_type = detect_wealthsimple_type(header_row)
+    account_cache: dict[str, Account] = {}
 
     if ws_type == "holdings":
         holdings = parse_holdings(header_row, rows)
@@ -156,6 +237,14 @@ async def import_wealthsimple(
 
         for h in holdings:
             as_of = h.get("as_of_date")
+            acct = _resolve_wealthsimple_account(
+                db,
+                account_cache,
+                account_id_hint=h.get("account_id_hint", ""),
+                account_name_hint=h.get("account_name_hint", ""),
+                account_type_hint=h.get("account_type_hint", ""),
+                currency="CAD",
+            )
             db.add(Holding(
                 asset_name=h["asset_name"],
                 ticker=h.get("ticker"),
@@ -163,17 +252,48 @@ async def import_wealthsimple(
                 book_value=h["book_value"],
                 market_value=h["market_value"],
                 currency=h.get("currency", "CAD"),
+                account_id=acct.id if acct else None,
                 as_of_date=date.fromisoformat(as_of) if as_of else date.today(),
                 source=DataSource.WEALTHSIMPLE,
             ))
 
         db.commit()
-        return {"type": "holdings", "imported": len(holdings)}
+        return {
+            "type": "holdings",
+            "imported": len(holdings),
+            "accounts_linked": len(account_cache),
+        }
 
     elif ws_type == "activity":
         activity = parse_activity(header_row, rows)
+        for tx in activity:
+            acct = _resolve_wealthsimple_account(
+                db,
+                account_cache,
+                account_id_hint=tx.get("account_id_hint", ""),
+                account_name_hint=tx.get("account_name_hint", ""),
+                account_type_hint=tx.get("account_type_hint", ""),
+                currency=tx.get("currency", "CAD"),
+            )
+            if acct is not None:
+                tx["account_id"] = acct.id
+
         categorize_transactions(activity, db)
         new_txs, skipped = dedup_transactions(activity, db)
+
+        # Match internal transfers across accounts (e.g. Chequing -> Credit Card payment)
+        existing_budget_txs = [
+            {
+                "amount": t.amount,
+                "date": t.date.isoformat(),
+                "account_id": t.account_id,
+                "category": t.category,
+            }
+            for t in db.query(Transaction)
+            .filter(Transaction.category != "Transfer")
+            .all()
+        ]
+        transfers_marked = detect_internal_transfers(new_txs, existing_txs=existing_budget_txs)
 
         for tx in new_txs:
             db.add(Transaction(
@@ -181,11 +301,14 @@ async def import_wealthsimple(
                 amount=tx["amount"],
                 merchant=tx["merchant"],
                 category=tx.get("category", "Other"),
+                account_id=tx.get("account_id"),
                 source=DataSource.WEALTHSIMPLE,
                 currency=tx.get("currency", "CAD"),
                 hash=tx["hash"],
                 sequence=tx.get("sequence", 0),
                 description=tx.get("description"),
+                memo=tx.get("memo"),
+                pending=bool(tx.get("pending", False)),
                 category_reason=tx.get("category_reason") or "import",
             ))
 
@@ -196,6 +319,8 @@ async def import_wealthsimple(
             "skipped": skipped,
             "skipped_reasons": {"duplicate": skipped} if skipped else {},
             "duplicates_skipped": skipped,
+            "transfers_marked": transfers_marked,
+            "accounts_linked": len(account_cache),
         }
 
     else:

@@ -164,6 +164,13 @@ def categorize_transactions(
         if matched_rule:
             continue
 
+        # Explicit transfer hints from structured provider exports (e.g. card payments, internal transfers)
+        category_hint = tx.get("category_hint")
+        if category_hint == "Transfer" and "Transfer" in valid_categories:
+            tx["category"] = "Transfer"
+            tx["category_reason"] = "provider_category"
+            continue
+
         # Check regex rules
         matched = False
         for pattern, category in DEFAULT_RULES:
@@ -175,9 +182,13 @@ def categorize_transactions(
                 break
 
         if not matched:
-            uncategorized_merchants.add(merchant)
-            tx["category"] = "Other"  # default, may be overridden by AI
-            tx["category_reason"] = "default"
+            if category_hint and category_hint in valid_categories:
+                tx["category"] = category_hint
+                tx["category_reason"] = "provider_category"
+            else:
+                uncategorized_merchants.add(merchant)
+                tx["category"] = "Other"  # default, may be overridden by AI
+                tx["category_reason"] = "default"
 
     # Batch AI categorization for unknowns
     if uncategorized_merchants and ai_categorize_fn:
