@@ -1,6 +1,6 @@
 # TODO
 
-Roadmap and upcoming features for AutoFin.
+Roadmap and upcoming features for Loonatic.
 
 ## High Priority
 - [x] **Manual Transactions:** Add ability to create, edit, and delete manual transactions for manual accounts.

@@ -1,4 +1,4 @@
-# ─── AutoFin Docker Compose ──────────────────────────────────────────
+# ─── Loonatic Docker Compose ─────────────────────────────────────────
 # Usage:
 #   docker compose up              (backend + frontend)
 #   docker compose --profile ai-local up  (+ Ollama sidecar)
@@ -12,9 +12,9 @@ services:
       - "8000:8000"
     env_file: .env
     volumes:
-      - autofin-data:/data
+      - loonatic-data:/data
     environment:
-      - AUTOFIN_DB_PATH=/data/autofin.db
+      - LOONATIC_DB_PATH=/data/loonatic.db
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
@@ -43,5 +43,5 @@ services:
     restart: unless-stopped
 
 volumes:
-  autofin-data:
+  loonatic-data:
   ollama-data:

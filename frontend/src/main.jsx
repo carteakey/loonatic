@@ -9,9 +9,11 @@ import '@fontsource/jetbrains-mono/700.css';
 import App from './App';
 import './index.css';
 
-const stored = localStorage.getItem('autofin_theme') || localStorage.getItem('clawfin_theme');
-if (!localStorage.getItem('autofin_theme') && stored) {
-  localStorage.setItem('autofin_theme', stored);
+const stored = localStorage.getItem('loonatic_theme')
+  || localStorage.getItem('autofin_theme')
+  || localStorage.getItem('clawfin_theme');
+if (!localStorage.getItem('loonatic_theme') && stored) {
+  localStorage.setItem('loonatic_theme', stored);
 }
 const prefersLight = window.matchMedia('(prefers-color-scheme: light)').matches;
 document.documentElement.dataset.theme = stored || (prefersLight ? 'light' : 'dark');

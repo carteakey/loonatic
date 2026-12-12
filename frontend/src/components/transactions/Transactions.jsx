@@ -85,7 +85,11 @@ export default function Transactions() {
   const [accounts, setAccounts] = useState([]);
   const [accountSearch, setAccountSearch] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(Boolean(initialUrlState.startDate || initialUrlState.endDate || initialUrlState.amountMin || initialUrlState.amountMax || initialUrlState.includeOffBudget));
-  const [density, setDensity] = useState(localStorage.getItem('autofin_ledger_density') || 'comfortable');
+  const [density, setDensity] = useState(
+    localStorage.getItem('loonatic_ledger_density')
+    || localStorage.getItem('autofin_ledger_density')
+    || 'comfortable'
+  );
   const [savedView, setSavedView] = useState('');
   const [showManual, setShowManual] = useState(false);
   const [manualForm, setManualForm] = useState(emptyForm);
@@ -314,7 +318,9 @@ export default function Transactions() {
   };
 
   const downloadCsv = async () => {
-    const token = localStorage.getItem('autofin_token');
+    const token = localStorage.getItem('loonatic_token')
+      || localStorage.getItem('autofin_token')
+      || localStorage.getItem('clawfin_token');
     const res = await fetch(api.exportTransactionsUrl(params), {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
@@ -326,7 +332,7 @@ export default function Transactions() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'autofin-ledger.csv';
+    a.download = 'loonatic-ledger.csv';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -475,7 +481,7 @@ export default function Transactions() {
           <option value="">SAVED VIEWS</option>
           {SAVED_VIEWS.map((view) => <option key={view.key} value={view.key}>{view.label}</option>)}
         </select>
-        <select value={density} onChange={(event) => { setDensity(event.target.value); localStorage.setItem('autofin_ledger_density', event.target.value); }} aria-label="Ledger row density">
+        <select value={density} onChange={(event) => { setDensity(event.target.value); localStorage.setItem('loonatic_ledger_density', event.target.value); }} aria-label="Ledger row density">
           <option value="compact">COMPACT ROWS</option>
           <option value="comfortable">COMFORTABLE ROWS</option>
         </select>

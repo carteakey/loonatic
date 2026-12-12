@@ -64,7 +64,7 @@ function BriefingPanel() {
     <div className="block" style={{ maxWidth: 720 }}>
       <div className="block-title">Automated Briefings</div>
       <p className="muted mb-4" style={{ fontSize: 12, lineHeight: 1.6 }}>
-        AutoFin stores the preferred cadence and timezone; cron, n8n, or another scheduler remains responsible for calling the automation endpoint.
+        Loonatic stores the preferred cadence and timezone; cron, n8n, or another scheduler remains responsible for calling the automation endpoint.
       </p>
       <div className="settings-row"><span className="settings-label">Enabled</span><span className="settings-value"><Toggle checked={schedule.enabled} onChange={(enabled) => setSchedule((current) => ({ ...current, enabled }))} /></span></div>
       <div className="settings-row"><span className="settings-label">Cadence</span><span className="settings-value"><select value={schedule.cadence} onChange={(event) => setSchedule((current) => ({ ...current, cadence: event.target.value }))}><option value="daily">Daily</option><option value="weekly">Weekly</option></select></span></div>
@@ -79,7 +79,9 @@ function BriefingPanel() {
 
 function DataPanel() {
   const apiBase = (import.meta.env.VITE_API_URL || 'http://localhost:8000/api').replace(/\/$/, '');
-  const token = localStorage.getItem('autofin_token');
+  const token = localStorage.getItem('loonatic_token')
+    || localStorage.getItem('autofin_token')
+    || localStorage.getItem('clawfin_token');
   const [reinferMsg, setReinferMsg] = useState('');
   const [reinferBusy, setReinferBusy] = useState(false);
   const pushToast = useStore((state) => state.pushToast);
@@ -93,7 +95,7 @@ function DataPanel() {
       const blob = await res.blob();
       const cd = res.headers.get('content-disposition') || '';
       const match = /filename="?([^"]+)"?/.exec(cd);
-      const filename = match ? match[1] : 'autofin-export.db';
+      const filename = match ? match[1] : 'loonatic-export.db';
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -129,7 +131,7 @@ function DataPanel() {
           Download Backup →
         </button>
         <p className="muted mt-4" style={{ fontSize: 10, fontFamily: 'var(--font-mono)', letterSpacing: '0.05em' }}>
-          Location on disk: ~/.autofin/autofin.db (AUTOFIN_DB_PATH env override)
+          Location on disk: ~/.loonatic/loonatic.db (LOONATIC_DB_PATH env override)
         </p>
       </div>
 

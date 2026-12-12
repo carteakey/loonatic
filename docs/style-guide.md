@@ -1,14 +1,14 @@
-# AutoFin Style Guide
+# Loonatic Style Guide
 
-AutoFin uses a brutalist, finance-terminal visual system: dense information, hard rules, minimal ornament, and teal only where action or positive signal needs emphasis.
+Loonatic uses a brutalist, finance-terminal visual system: dense information, hard rules, minimal ornament, and teal only where action or positive signal needs emphasis.
 
 ## Logo
 
 Primary logo asset:
 
-- `assets/autofin-logo.png`
+- `assets/loonatic-logo.png`
 
-Use the logo on off-white, white, or near-black backgrounds. Keep clear space around the full logo equal to at least the height of the capital `A` in the wordmark. Do not add shadows, gradients, outlines, glow effects, or extra slogans.
+Use the logo on off-white, white, or near-black backgrounds. Keep clear space around the full logo equal to at least the height of the capital `L` in the wordmark. Do not add shadows, gradients, outlines, glow effects, or extra slogans.
 
 ## Palette
 
@@ -67,7 +67,7 @@ Use the logo on off-white, white, or near-black backgrounds. Keep clear space ar
 - Numbers, table values, navigation, labels, and compact controls: `JetBrains Mono`.
 - Default app text size is `13px`.
 - Compact labels use uppercase, `10px`, `0.12em` letter spacing.
-- Avoid oversized display type inside app surfaces. AutoFin should feel operational, not like a marketing page.
+- Avoid oversized display type inside app surfaces. Loonatic should feel operational, not like a marketing page.
 
 ## Layout
 
@@ -86,7 +86,7 @@ Use the logo on off-white, white, or near-black backgrounds. Keep clear space ar
 
 ## Copy
 
-- Product name: `AutoFin`.
-- Positioning: automated AI finance for Canadians.
+- Product name: `Loonatic`.
+- Positioning: privacy-first AI personal finance for Canadians.
 - Tone: direct, private, local-first, finance-literate.
-- Avoid mascot language and visual references from the old ClawFin identity.
+- Avoid visual references from the old ClawFin or AutoFin identities.

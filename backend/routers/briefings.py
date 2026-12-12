@@ -24,14 +24,15 @@ class TransactionBriefingRequest(BaseModel):
 
 
 def require_automation_token(
+    x_loonatic_automation_token: str | None = Header(default=None),
     x_autofin_automation_token: str | None = Header(default=None),
     x_clawfin_automation_token: str | None = Header(default=None),
 ):
-    token = x_autofin_automation_token or x_clawfin_automation_token
+    token = x_loonatic_automation_token or x_autofin_automation_token or x_clawfin_automation_token
     if not settings.AUTOMATION_TOKEN:
         raise HTTPException(
             status_code=503,
-            detail="Automation token not configured. Set AUTOFIN_AUTOMATION_TOKEN.",
+            detail="Automation token not configured. Set LOONATIC_AUTOMATION_TOKEN.",
         )
     if not token:
         raise HTTPException(status_code=401, detail="Missing automation token")

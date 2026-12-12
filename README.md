@@ -1,9 +1,9 @@
-# AutoFin
+# Loonatic
 
-AutoFin is a privacy-first, self-hosted, AI-native personal finance dashboard tailored for Canadians. Brutalist-minimalist UI with a teal accent, Bloomberg-terminal density, and a full command palette — built for speed, automated data ingestion, and conversational querying of your own ledger.
+Loonatic is a privacy-first, self-hosted, AI-native personal finance dashboard tailored for Canadians. Brutalist-minimalist UI with a teal accent, Bloomberg-terminal density, and a full command palette — built for speed, automated data ingestion, and conversational querying of your own ledger.
 
 <p align="center">
-  <img src="assets/autofin-logo.png" width="420" alt="AutoFin logo" />
+  <img src="assets/loonatic-logo.png" width="420" alt="Loonatic logo" />
 </p>
 
 ## ✨ Features
@@ -31,7 +31,7 @@ AutoFin is a privacy-first, self-hosted, AI-native personal finance dashboard ta
 - **Command palette** — ⌘K opens it; arrow keys + Enter to navigate or run actions (Recategorize, Sync, Toggle theme). ⇧⌘K opens chat.
 - **Theme toggle** — dark terminal or light paper; persisted; follows `prefers-color-scheme` on first load.
 - **Privacy by design**
-  - File-backed SQLite. One password (`AUTOFIN_PASSWORD`) gates the UI.
+  - File-backed SQLite. One password (`LOONATIC_PASSWORD`) gates the UI.
   - Download a full DB backup from Settings → Data.
   - No bloated frameworks; direct `httpx` calls to AI providers.
 
@@ -52,13 +52,13 @@ cp .env.example .env
 Set the basics in `.env`:
 
 ```bash
-AUTOFIN_PASSWORD=dev
-AUTOFIN_SECRET_KEY=<openssl-rand-hex-32>
-AUTOFIN_AUTOMATION_TOKEN=<openssl-rand-hex-32>
-AUTOFIN_AI_PROVIDER=ollama
-AUTOFIN_AI_MODEL=llama3.1
-AUTOFIN_AI_BASE_URL=http://ollama:11434
-AUTOFIN_SIMPLEFIN_STALE_DAYS=3
+LOONATIC_PASSWORD=dev
+LOONATIC_SECRET_KEY=<openssl-rand-hex-32>
+LOONATIC_AUTOMATION_TOKEN=<openssl-rand-hex-32>
+LOONATIC_AI_PROVIDER=ollama
+LOONATIC_AI_MODEL=llama3.1
+LOONATIC_AI_BASE_URL=http://ollama:11434
+LOONATIC_SIMPLEFIN_STALE_DAYS=3
 ```
 
 Run the app with Docker Compose:
@@ -71,14 +71,14 @@ docker compose up -d
 docker compose --profile ai-local up -d
 ```
 
-Open `http://localhost:3000` and log in with `AUTOFIN_PASSWORD`.
+Open `http://localhost:3000` and log in with `LOONATIC_PASSWORD`.
 
-AutoFin logs a startup warning when `AUTOFIN_SECRET_KEY` is unset or still the development default. Replace it with a unique random value before storing real financial data; the key protects JWTs and encrypted local credentials.
+Loonatic logs a startup warning when `LOONATIC_SECRET_KEY` is unset or still the development default. Replace it with a unique random value before storing real financial data; the key protects JWTs and encrypted local credentials.
 
 If you run Ollama outside Docker instead, set:
 
 ```bash
-AUTOFIN_AI_BASE_URL=http://host.docker.internal:11434
+LOONATIC_AI_BASE_URL=http://host.docker.internal:11434
 ```
 
 To test AI briefings in the UI:
@@ -92,7 +92,7 @@ To smoke-test the automation endpoint:
 ```bash
 curl -X POST http://localhost:8000/api/briefings/transactions \
   -H "Content-Type: application/json" \
-  -H "X-AutoFin-Automation-Token: $AUTOFIN_AUTOMATION_TOKEN" \
+  -H "X-Loonatic-Automation-Token: $LOONATIC_AUTOMATION_TOKEN" \
   -d '{"period":"daily","mode":"context","include_transactions":true}'
 ```
 
@@ -117,9 +117,9 @@ cp .env.example .env
 ```
 
 Set at minimum:
-- `AUTOFIN_PASSWORD` — UI password.
-- `AUTOFIN_SECRET_KEY` — random string (`openssl rand -hex 32`).
-- `AUTOFIN_AI_PROVIDER` — `ollama`, `openai`, or `anthropic` (switchable from the UI too).
+- `LOONATIC_PASSWORD` — UI password.
+- `LOONATIC_SECRET_KEY` — random string (`openssl rand -hex 32`).
+- `LOONATIC_AI_PROVIDER` — `ollama`, `openai`, or `anthropic` (switchable from the UI too).
 
 ### 2. Run via Docker Compose
 
@@ -136,7 +136,7 @@ Open `http://localhost:3000`, log in, and import a CSV or connect SimpleFin.
 ### 3. Keyboard shortcuts
 
 - `⌘K` — Command palette (nav, actions, search).
-- `⇧⌘K` — Ask AutoFin (chat).
+- `⇧⌘K` — Ask Loonatic (chat).
 
 ## 🛠️ Local Development
 
@@ -147,7 +147,7 @@ Use Python 3.12 and Node.js 24 for parity with CI.
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r backend/requirements.txt
-AUTOFIN_PASSWORD="dev" uvicorn backend.main:app --reload
+LOONATIC_PASSWORD="dev" uvicorn backend.main:app --reload
 ```
 
 **Frontend:**
@@ -166,21 +166,21 @@ npm test -- --run
 
 ## 📦 Data & Backups
 
-- SQLite DB at `~/.autofin/autofin.db` (host) or `/data/autofin.db` (Docker).
+- SQLite DB at `~/.loonatic/loonatic.db` (host) or `/data/loonatic.db` (Docker).
 - Alembic upgrades the schema to the latest revision when the backend starts.
 - Download a timestamped backup any time from **Settings → Data → Download Backup**.
 - For Docker, cron a host-side copy:
   ```bash
-  docker exec autofin-backend-1 cp /data/autofin.db /data/backups/autofin-$(date +%F).db
+  docker exec loonatic-backend-1 cp /data/loonatic.db /data/backups/loonatic-$(date +%F).db
   ```
 
-Before upgrading AutoFin, download a backup from Settings, stop the backend, and retain the backup until the upgraded app has been verified. For a local install that is already stopped:
+Before upgrading Loonatic, download a backup from Settings, stop the backend, and retain the backup until the upgraded app has been verified. For a local install that is already stopped:
 
 ```bash
-cp ~/.autofin/autofin.db ~/.autofin/autofin-before-upgrade.db
+cp ~/.loonatic/loonatic.db ~/.loonatic/loonatic-before-upgrade.db
 ```
 
-Migrations are forward-only. AutoFin does not automatically downgrade SQLite schemas because removing columns can destroy financial data; restore the pre-upgrade database backup if a rollback is required. To inspect or apply migrations manually from an activated virtual environment:
+Migrations are forward-only. Loonatic does not automatically downgrade SQLite schemas because removing columns can destroy financial data; restore the pre-upgrade database backup if a rollback is required. To inspect or apply migrations manually from an activated virtual environment:
 
 ```bash
 alembic current
@@ -191,7 +191,7 @@ CSV imports now show a bounded, write-free preview before commit. Review the par
 
 Manual ledger entries support exact-amount splits, reversible category changes, rule-impact previews, merchant normalization/merging, and category suggestions. Split parents are hidden from budget totals so child allocations cannot double-count the source transaction.
 
-Briefing cadence, weekday, local time, and IANA timezone can be configured under **Settings → Briefings**. Scheduling remains external: cron/n8n should read `GET /api/settings/briefing-schedule` with the UI token, then call the automation endpoint with `X-AutoFin-Automation-Token`.
+Briefing cadence, weekday, local time, and IANA timezone can be configured under **Settings → Briefings**. Scheduling remains external: cron/n8n should read `GET /api/settings/briefing-schedule` with the UI token, then call the automation endpoint with `X-Loonatic-Automation-Token`.
 
 ## 🗺️ Roadmap
 
@@ -201,6 +201,6 @@ Briefing cadence, weekday, local time, and IANA timezone can be configured under
 ## 🔒 Hardening Before You Ship
 
 - Put it behind a reverse proxy with TLS (Caddy/Traefik/nginx). Don't expose `:3000`/`:8000` directly.
-- Rotate `AUTOFIN_SECRET_KEY` to a real random value.
+- Rotate `LOONATIC_SECRET_KEY` to a real random value.
 - Off-host DB backups on a schedule.
 - If using Ollama, keep it on the same private network as the backend.

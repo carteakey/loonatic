@@ -53,6 +53,20 @@ def test_briefing_requires_automation_token(client):
     assert response.json()["detail"] == "Missing automation token"
 
 
+@pytest.mark.parametrize(
+    "header_name",
+    ["X-Loonatic-Automation-Token", "X-AutoFin-Automation-Token", "X-ClawFin-Automation-Token"],
+)
+def test_briefing_accepts_current_and_legacy_automation_headers(client, header_name):
+    response = client.post(
+        "/api/briefings/transactions",
+        headers={header_name: "test-token"},
+        json={"period": "daily", "mode": "context", "end_date": "2026-04-25"},
+    )
+
+    assert response.status_code == 200
+
+
 def test_daily_context_briefing_returns_metrics(client, db):
     account = _add_account(db)
     _add_tx(db, date(2026, 4, 25), -42.50, "Loblaws", "Groceries", account.id)
@@ -63,7 +77,7 @@ def test_daily_context_briefing_returns_metrics(client, db):
 
     response = client.post(
         "/api/briefings/transactions",
-        headers={"X-AutoFin-Automation-Token": "test-token"},
+        headers={"X-Loonatic-Automation-Token": "test-token"},
         json={"period": "daily", "mode": "context", "end_date": "2026-04-25"},
     )
 
@@ -91,7 +105,7 @@ def test_weekly_context_can_include_transactions(client, db):
 
     response = client.post(
         "/api/briefings/transactions",
-        headers={"X-AutoFin-Automation-Token": "test-token"},
+        headers={"X-Loonatic-Automation-Token": "test-token"},
         json={
             "period": "weekly",
             "mode": "context",
@@ -123,7 +137,7 @@ def test_generate_briefing_calls_ai_provider(client, db, monkeypatch):
 
     response = client.post(
         "/api/briefings/transactions",
-        headers={"X-AutoFin-Automation-Token": "test-token"},
+        headers={"X-Loonatic-Automation-Token": "test-token"},
         json={"period": "weekly", "mode": "generate", "end_date": "2026-04-25"},
     )
 

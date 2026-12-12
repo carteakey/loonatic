@@ -1,12 +1,12 @@
-# AutoFin Roadmap: A Lighter, Agentic Alternative to Actual Budget
+# Loonatic Roadmap: A Lighter, Agentic Alternative to Actual Budget
 
 Written: 2026-11-16. Updated the same day after the August ledger work (`todo/2026-08-09-clawfin-ledger`) was merged into `main`.
 
 ## Goal
 
-AutoFin (formerly ClawFin) is meant to become a full alternative to Actual Budget for a savings-first, agent-assisted personal finance workflow. It should be lighter to run, easier to keep clean, and agentic by default.
+Loonatic (formerly AutoFin / ClawFin) is meant to become a full alternative to Actual Budget for a savings-first, agent-assisted personal finance workflow. It should be lighter to run, easier to keep clean, and agentic by default.
 
-Until it gets there, AutoFin runs **in parallel** with Actual Budget. Both pull from SimpleFIN. AutoFin never writes to Actual. Work is prioritized by where AutoFin can beat Actual first, not by matching Actual feature-for-feature.
+Until it gets there, Loonatic runs **in parallel** with Actual Budget. Both pull from SimpleFIN. Loonatic never writes to Actual. Work is prioritized by where Loonatic can beat Actual first, not by matching Actual feature-for-feature.
 
 ## Design Principles
 
@@ -18,7 +18,7 @@ Until it gets there, AutoFin runs **in parallel** with Actual Budget. Both pull 
 
 ## Reference Workflow
 
-This is the workflow AutoFin must support end to end, based on how it is currently run in Actual Budget plus a Codex agent over MCP:
+This is the workflow Loonatic must support end to end, based on how it is currently run in Actual Budget plus a Codex agent over MCP:
 
 1. **Sync.** Pull transactions from SimpleFIN and report the status of each institution.
 2. **Weekly recon.**
@@ -37,7 +37,7 @@ This is the workflow AutoFin must support end to end, based on how it is current
 5. **Shared expenses.** Partner and roommate reimbursements offset the matching spending instead of counting as income. The splitting itself happens in Splitwise.
 6. **Portfolio review.** Import Wealthsimple holdings and activity exports, then compare against the previous review date.
 
-## Already in AutoFin
+## Already in Loonatic
 
 The August ledger work already covers much of what Actual is used for:
 
@@ -73,9 +73,9 @@ Transfer detection currently treats a chequing→TFSA contribution as a plain tr
 - Incoming money that offsets shared costs becomes `reimbursement`.
 - Every total and agent tool uses the kind.
 
-Also add parity fixtures: a few known months with expected income, expenses and savings, checked against AutoFin's output.
+Also add parity fixtures: a few known months with expected income, expenses and savings, checked against Loonatic's output.
 
-### 2. Review queue (where AutoFin starts beating Actual)
+### 2. Review queue (where Loonatic starts beating Actual)
 
 One screen listing:
 
@@ -97,20 +97,20 @@ Add a **one-way import from Actual Budget** that turns already-cleaned merchant�
 
 - A **proposals table**. The agent stages categorizations, kind changes and transfer pairings there; the user approves them in the review queue.
 - New agent tools: `get_review_queue`, `monthly_pnl`, `savings_scorecard`, `propose_changes`. Give the existing tools date-range parameters.
-- An **MCP endpoint** that exposes the same tools, so external agents (Codex, Claude, OpenClaw) can run weekly recon against AutoFin. While both ledgers run, the same agent can query both and compare them.
+- An **MCP endpoint** that exposes the same tools, so external agents (Codex, Claude, OpenClaw) can run weekly recon against Loonatic. While both ledgers run, the same agent can query both and compare them.
 
 ### 5. Remaining parity with Actual
 
 - **Account reconciliation:** compare against a statement balance and flag the difference.
 - **Per-institution sync errors** surfaced in the UI, for example "auth required".
 
-## When AutoFin Replaces Actual
+## When Loonatic Replaces Actual
 
-AutoFin is "the better one" when all of these hold:
+Loonatic is "the better one" when all of these hold:
 
 - Its monthly P&L matches the parallel Actual recon within a small tolerance for 2–3 consecutive months.
 - Weekly cleanup takes less manual work than in Actual: fewer items in the queue, and no writes that silently fail to persist.
-- The scorecard and P&L come straight from AutoFin, with no external agent assembling a report.
+- The scorecard and P&L come straight from Loonatic, with no external agent assembling a report.
 
 ## Not Building
 

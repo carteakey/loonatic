@@ -45,7 +45,7 @@ def export_database():
     except OSError:
         raise HTTPException(status_code=503, detail="Database backup is unavailable; check file permissions")
 
-    filename = f"autofin-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
+    filename = f"loonatic-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
     return FileResponse(
         path=str(db_path),
         filename=filename,

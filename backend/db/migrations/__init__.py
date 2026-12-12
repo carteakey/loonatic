@@ -1,1 +1,1 @@
-"""AutoFin Alembic migration environment."""
+"""Loonatic Alembic migration environment."""

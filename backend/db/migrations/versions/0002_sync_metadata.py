@@ -58,4 +58,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    raise RuntimeError("AutoFin schema downgrades are not supported; restore a database backup instead.")
+    raise RuntimeError("Loonatic schema downgrades are not supported; restore a database backup instead.")

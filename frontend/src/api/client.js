@@ -1,11 +1,13 @@
 /**
- * AutoFin API client — talks to the FastAPI backend.
+ * Loonatic API client — talks to the FastAPI backend.
  */
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000/api';
 
-let authToken = localStorage.getItem('autofin_token') || localStorage.getItem('clawfin_token');
-if (!localStorage.getItem('autofin_token') && authToken) {
-  localStorage.setItem('autofin_token', authToken);
+let authToken = localStorage.getItem('loonatic_token')
+  || localStorage.getItem('autofin_token')
+  || localStorage.getItem('clawfin_token');
+if (!localStorage.getItem('loonatic_token') && authToken) {
+  localStorage.setItem('loonatic_token', authToken);
 }
 
 async function request(path, options = {}) {
@@ -15,6 +17,7 @@ async function request(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
 
   if (res.status === 401) {
+    localStorage.removeItem('loonatic_token');
     localStorage.removeItem('autofin_token');
     localStorage.removeItem('clawfin_token');
     authToken = null;
@@ -182,5 +185,5 @@ export const api = {
   getAIFlags: () => request('/settings/ai/flags'),
   setAIFlags: (data) => request('/settings/ai/flags', { method: 'PUT', body: JSON.stringify(data) }),
 
-  setToken: (token) => { authToken = token; localStorage.setItem('autofin_token', token); },
+  setToken: (token) => { authToken = token; localStorage.setItem('loonatic_token', token); },
 };

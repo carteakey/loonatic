@@ -1,4 +1,4 @@
-"""Alembic integration for AutoFin's SQLite database."""
+"""Alembic integration for Loonatic's SQLite database."""
 
 from pathlib import Path
 
@@ -49,7 +49,7 @@ def upgrade_database(engine: Engine) -> None:
             if missing_tables:
                 missing = ", ".join(sorted(missing_tables))
                 raise RuntimeError(
-                    "Refusing to migrate a partial AutoFin schema. "
+                    "Refusing to migrate a partial Loonatic schema. "
                     f"Missing tables: {missing}. Restore a complete backup before retrying."
                 )
             command.stamp(config, LEGACY_REVISION)

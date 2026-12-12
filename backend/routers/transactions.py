@@ -169,7 +169,7 @@ def export_transactions_csv(
     return StreamingResponse(
         iter([output.getvalue()]),
         media_type="text/csv",
-        headers={"Content-Disposition": "attachment; filename=autofin-ledger.csv"},
+        headers={"Content-Disposition": "attachment; filename=loonatic-ledger.csv"},
     )
 
 

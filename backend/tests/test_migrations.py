@@ -146,7 +146,7 @@ def test_partial_unversioned_schema_is_refused(tmp_path):
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE accounts (id INTEGER PRIMARY KEY)"))
 
-    with pytest.raises(RuntimeError, match="partial AutoFin schema"):
+    with pytest.raises(RuntimeError, match="partial Loonatic schema"):
         upgrade_database(engine)
 
 
