@@ -584,6 +584,8 @@ def list_accounts_for_filter(db: Session = Depends(get_db)):
 
 
 class AccountUpdate(BaseModel):
+    name: str | None = None
+    balance: float | None = None
     on_budget: bool | None = None
     account_type: AccountType | None = None
 
@@ -618,6 +620,13 @@ def update_account(account_id: int, update: AccountUpdate, db: Session = Depends
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
+    if update.name is not None:
+        cleaned_name = update.name.strip()
+        if not cleaned_name:
+            raise HTTPException(status_code=422, detail="Account name cannot be empty")
+        account.name = cleaned_name[:200]
+    if update.balance is not None:
+        account.balance = update.balance
     if update.on_budget is not None:
         account.on_budget = update.on_budget
     if update.account_type is not None:

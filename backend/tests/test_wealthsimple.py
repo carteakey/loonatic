@@ -213,3 +213,13 @@ def test_wealthsimple_import_endpoint_links_accounts_and_dedups(client, db, monk
     holding = db.query(Holding).first()
     assert holding is not None
     assert holding.account_id == tfsa_acct.id
+
+    # Manual balance & name update via PATCH /accounts/{id}
+    patched = client.patch(
+        f"/api/transactions/accounts/{tfsa_acct.id}",
+        json={"name": "TFSA — Self-Directed", "balance": 1234.56},
+    )
+    assert patched.status_code == 200
+    db.refresh(tfsa_acct)
+    assert tfsa_acct.name == "TFSA — Self-Directed"
+    assert tfsa_acct.balance == 1234.56
