@@ -179,7 +179,11 @@ def _resolve_wealthsimple_account(
         return existing
 
     acct_type = _infer_wealthsimple_account_type(acct_type_hint, acct_name_hint)
-    if acct_name_hint and acct_type_hint and acct_name_hint.lower() != acct_type_hint.lower():
+    if (
+        acct_name_hint
+        and acct_type_hint
+        and acct_type_hint.lower() not in acct_name_hint.lower()
+    ):
         display_name = f"{acct_type_hint} — {acct_name_hint}"
     else:
         display_name = acct_name_hint or acct_type_hint or acct_id_hint
