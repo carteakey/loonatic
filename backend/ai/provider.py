@@ -30,6 +30,14 @@ PROVIDER_DEFAULTS = {
 }
 
 
+def _normalize_base_url(base_url: str, provider_fmt: str) -> str:
+    """Normalize provider base URLs (strip trailing slashes and redundant /v1)."""
+    normalized = (base_url or "").strip().rstrip("/")
+    if provider_fmt == "openai" and normalized.endswith("/v1"):
+        normalized = normalized[:-3].rstrip("/")
+    return normalized
+
+
 def _get_provider_config(db=None) -> dict:
     """Resolve the active provider: AppConfig overrides env."""
     provider = settings.AI_PROVIDER.lower()
@@ -60,6 +68,7 @@ def _get_provider_config(db=None) -> dict:
     defaults = PROVIDER_DEFAULTS.get(provider, PROVIDER_DEFAULTS["openai"])
     if not base_url:
         base_url = defaults["base_url"]
+    base_url = _normalize_base_url(base_url, defaults["format"])
     return {
         "base_url": base_url,
         "chat_path": defaults["chat_path"],
@@ -158,7 +167,7 @@ async def _openai_completion(config, messages, tools, temperature):
         resp.raise_for_status()
         data = resp.json()
 
-    choice = data.get("choices", [{}])[0].get("message", {})
+    choice = (data.get("choices") or [{}])[0].get("message", {})
     return {
         "content": choice.get("content"),
         "tool_calls": choice.get("tool_calls"),
@@ -188,13 +197,21 @@ async def _openai_stream(config, messages, tools, temperature):
             headers=headers,
             timeout=120,
         ) as resp:
+            resp.raise_for_status()
             async for line in resp.aiter_lines():
-                if line.startswith("data: ") and line != "data: [DONE]":
-                    chunk = json.loads(line[6:])
-                    delta = chunk.get("choices", [{}])[0].get("delta", {})
-                    content = delta.get("content")
-                    if content:
-                        yield content
+                if not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if not payload or payload == "[DONE]":
+                    continue
+                chunk = json.loads(payload)
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                content = delta.get("content")
+                if content:
+                    yield content
 
 
 # ─── Ollama format ───────────────────────────────────────────────────
@@ -381,5 +398,6 @@ async def _anthropic_stream(config, messages, tools, temperature):
 # ─── Utility ─────────────────────────────────────────────────────────
 
 def is_configured() -> bool:
-    """Check if an AI provider is configured and reachable."""
-    return bool(settings.AI_PROVIDER and settings.AI_MODEL)
+    """Check if an AI provider is configured."""
+    cfg = _get_provider_config()
+    return bool(cfg["provider"] and cfg["model"])

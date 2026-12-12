@@ -19,6 +19,19 @@ Rules:
 """
 
 
+def _parse_tool_args(raw_args) -> dict:
+    """Parse tool-call arguments from either JSON strings, empty values, or dicts."""
+    if isinstance(raw_args, dict):
+        return raw_args
+    if not raw_args:
+        return {}
+    try:
+        parsed = json.loads(raw_args)
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 async def run_agent(user_message: str, db: Session, conversation_history: list[dict] | None = None) -> str:
     """
     Run the agent loop: send message → LLM calls tools → execute → return final response.
@@ -53,7 +66,7 @@ async def run_agent(user_message: str, db: Session, conversation_history: list[d
             # Execute each tool call
             for tool_call in response["tool_calls"]:
                 fn_name = tool_call["function"]["name"]
-                fn_args = json.loads(tool_call["function"]["arguments"])
+                fn_args = _parse_tool_args(tool_call["function"].get("arguments"))
 
                 result = tools.execute_tool(fn_name, fn_args, db)
 
@@ -104,7 +117,7 @@ async def run_agent_stream(user_message: str, db: Session, conversation_history:
 
     for tool_call in response["tool_calls"]:
         fn_name = tool_call["function"]["name"]
-        fn_args = json.loads(tool_call["function"]["arguments"])
+        fn_args = _parse_tool_args(tool_call["function"].get("arguments"))
         result = tools.execute_tool(fn_name, fn_args, db)
         messages.append({
             "role": "tool",

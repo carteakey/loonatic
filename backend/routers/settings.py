@@ -125,7 +125,7 @@ def reset_categories(db: Session = Depends(get_db)):
 @router.get("/ai")
 def get_ai_config(db: Session = Depends(get_db)):
     from backend.ai.provider import _get_provider_config
-    cfg = _get_provider_config()
+    cfg = _get_provider_config(db)
     return {
         "provider": cfg["provider"],
         "model": cfg["model"],
@@ -192,20 +192,20 @@ def update_ai_flags(req: AIFlagsUpdate, db: Session = Depends(get_db)):
 
 
 @router.get("/ai/health")
-async def get_ai_health():
+async def get_ai_health(db: Session = Depends(get_db)):
     """Reachability check for the configured AI provider."""
     from backend.ai.provider import _get_provider_config
 
-    config = _get_provider_config()
+    config = _get_provider_config(db)
     provider_fmt = config["format"]
     base_url = config["base_url"]
 
     try:
-        async with httpx.AsyncClient(timeout=5) as client:
+        async with httpx.AsyncClient(timeout=10) as client:
             if provider_fmt == "ollama":
                 r = await client.get(f"{base_url}/api/tags")
                 r.raise_for_status()
-                models = [m.get("name") for m in r.json().get("models", [])]
+                models = [m.get("name") for m in r.json().get("models", []) if m.get("name")]
                 return {"ok": True, "provider": "ollama", "models": models}
             if provider_fmt == "anthropic":
                 # No cheap health check; just validate credentials present
@@ -219,7 +219,7 @@ async def get_ai_health():
             r = await client.get(f"{base_url}/v1/models", headers=headers)
             r.raise_for_status()
             data = r.json()
-            models = [m.get("id") for m in data.get("data", [])][:20]
+            models = [m.get("id") for m in data.get("data", []) if m.get("id")][:200]
             return {"ok": True, "provider": "openai", "models": models}
     except Exception as e:
         return {"ok": False, "error": str(e)[:200]}
