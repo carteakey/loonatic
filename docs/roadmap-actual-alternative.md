@@ -1,45 +1,35 @@
 # Loonatic Roadmap: A Lighter, Agentic Alternative to Actual Budget
 
-Written: 2026-11-16. Updated the same day after the August ledger work (`todo/2026-08-09-clawfin-ledger`) was merged into `main`.
+Written: 2026-11-16. Revised: 2026-12-12 to align with the general-purpose [Primitives Architecture](primitives-architecture.md) distilled from real-world daily recon, month-close, and multi-agent operation.
 
 ## Goal
 
-Loonatic (formerly AutoFin / ClawFin) is meant to become a full alternative to Actual Budget for a savings-first, agent-assisted personal finance workflow. It should be lighter to run, easier to keep clean, and agentic by default.
+Loonatic (formerly AutoFin / ClawFin) is meant to become a full alternative to Actual Budget for a savings-first, agent-assisted personal finance workflow. It should be lighter to run, easier to keep clean, honest about feed blind spots, and agentic by default—built from composable primitives rather than hardcoded integrations.
 
-Until it gets there, Loonatic runs **in parallel** with Actual Budget. Both pull from SimpleFIN. Loonatic never writes to Actual. Work is prioritized by where Loonatic can beat Actual first, not by matching Actual feature-for-feature.
+Until it gets there, Loonatic runs **in parallel** with Actual Budget. Both pull from SimpleFIN (and manual CSVs where institutions lack live feeds). Loonatic never writes to Actual. Work is prioritized by where Loonatic can beat Actual first, not by matching Actual feature-for-feature.
 
 ## Design Principles
 
-- **Savings-first, not envelopes.** The main control is "did the savings engine hit its monthly target", reconciled weekly. Real-time category budgets are deliberately out of scope.
-- **The agent proposes, the human approves.** The AI can read everything and stage changes. Every write goes through a reviewable proposal with a preview. The agent never executes trades or moves money.
-- **A correct ledger beats more features.** Transfers, card payments and savings movements must never be counted as spending.
+- **Primitives over app-specific glue.** Model sync modes, transaction kinds, cost-sharing adjustments, recoverables, obligations, guardrails, and period closes cleanly in SQLite so any bank importer, split-expense tool, scheduler, or AI harness can plug in via REST/MCP.
+- **Savings-first with lightweight guardrails.** The primary control is `Net Saved = Earned Income − Reconciled Personal Spending` (reconciled weekly and closed monthly), paired with 2–5 optional soft guardrail buckets—not rigid zero-based envelope budgeting.
+- **Honest feed coverage.** Missing feeds and manual import cutoffs are explicit metadata; a month with blind spots is marked **Provisional**, never silently reported as `$0` spending.
+- **The agent proposes, the human approves.** The AI reads everything and stages changes into a reviewable proposal queue with previews. The agent never executes trades or moves money.
+- **A correct ledger beats more features.** Transfers, card payments, intra-institution rebalancing, promotional cashback outlays, and partner accounts must never corrupt personal spending or savings totals.
 - **Everything the UI can do, the API and MCP can do.**
-- **One `docker compose up`.** No new infrastructure for single-user self-hosting.
+- **One `docker compose up`.** One SQLite file, no external brokers or opaque CRDT stores.
 
 ## Reference Workflow
 
-This is the workflow Loonatic must support end to end, based on how it is currently run in Actual Budget plus a Codex agent over MCP:
+This is the end-to-end workflow Loonatic must support natively (see [primitives-architecture.md](primitives-architecture.md) for the exact primitive specs):
 
-1. **Sync.** Pull transactions from SimpleFIN and report the status of each institution.
-2. **Weekly recon.**
-   - Find uncategorized transactions and apply high-confidence categorizations in a reviewed batch.
-   - Send card payments, transfers, ambiguous incoming money and reimbursements to a manual review queue.
-   - Report the pace against the monthly savings target.
-3. **Monthly close.** Produce a P&L-style statement:
-   - income
-   - core living
-   - life and one-offs
-   - normalized loan run-rate
-   - operating surplus
-   - savings and investments
-   - data quality: remaining uncategorized items and suspected transfers
-4. **Savings scorecard.** Track the monthly saved/invested amount against a target, plus per-paycheque pace. Score each month green, yellow or red.
-5. **Shared expenses.** Partner and roommate reimbursements offset the matching spending instead of counting as income. The splitting itself happens in Splitwise.
-6. **Portfolio review.** Import Wealthsimple holdings and activity exports, then compare against the previous review date.
+1. **Feed Sync & Coverage Audit.** Batch-sync allowlisted `aggregator_auto` accounts in one call, skip `manual_import` / `balance_snapshot` / `paused` accounts, flag stale or `ACCOUNT_MISSING` bindings, and detect orphaned card payments pointing at dead feeds.
+2. **Safe Manual Ingestion & Reconciliation.** Import bank/card CSVs, holdings snapshots, and balance confirmations with ±3-day fuzzy dedup, opening-balance guards, mirror-pair rejection, and a bank-vs-ledger reconciliation wizard.
+3. **Weekly Recon & Proposal Review.** Inspect newly arrived rows since the last cursor, review staged agent proposals (categorizations, transaction kinds, transfer pairs, shared offsets, recoverables), check soft guardrail pacing, and answer throttled open questions.
+4. **Shared Expenses & Joint Pot.** Apply three-direction cost-sharing adjustments (user-paid offsets, counterparty-paid shares, off-feed shared items) from manual input or an external splitter adapter, and maintain 4-layer ownership accounting on joint pots.
+5. **Monthly Close & Quarterly Audit.** Generate a versioned **2-Table Close** (`provisional` or `closed`) with 1× normalized fixed run-rate, net-of-refunds, and cash-timing views; exclusive bucket table guarded by a zero-drift sum check; Net Saved scorecard; Net External Invested (registered vs non-registered, excluding internal rebalancing/round-trips); Money-Rule assertions; open recoverables; and next-30-day renewals. Support non-destructive restatement after backfills.
+6. **Portfolio Snapshots.** Track investment accounts via periodic holdings snapshots and balance confirmations (never summing cash-leg trades).
 
 ## Already in Loonatic
-
-The August ledger work already covers much of what Actual is used for:
 
 | Capability | Where |
 |---|---|
@@ -51,74 +41,67 @@ The August ledger work already covers much of what Actual is used for:
 | SimpleFIN sync metadata, pending transactions, stale-sync status | `/simplefin/status` |
 | Date-range dashboard, recurring detection, planning, holdings snapshot browsing | dashboard, transactions and holdings routers |
 | CSV export, DB backup download, Alembic migrations, CI | settings router, `backend/db/migrations/`, `.github/workflows/ci.yml` |
-
-## Fixed on 2026-11-16
-
-| Issue | Fix |
-|---|---|
-| A Wealthsimple holdings import deleted every earlier snapshot, so snapshot browsing only ever had one date | Only the snapshot dates being imported are replaced (`backend/routers/import_data.py`) |
-| With history kept, dashboard and agent holdings totals would have summed every snapshot | New `latest_holdings()` helper used by the dashboard and agent tools (`backend/routers/holdings.py`) |
-| The agent's `query_spending` counted transfers while the dashboard excluded them, so the agent and the dashboard disagreed | Transfers are excluded unless asked for explicitly (`backend/ai/tools.py`) |
-| `gap`, `event` and `lens` matched inside other words (Singapore, Prevention, Allens) | Word boundaries added (`backend/ingestion/categorizer.py`) |
-
-Covered by `backend/tests/test_ledger_fixes.py`.
+| Historical holdings preservation (`latest_holdings()`), transfer-aware agent totals, word-boundary categorizer | `backend/routers/import_data.py`, `backend/routers/holdings.py`, `backend/ai/tools.py`, `backend/ingestion/categorizer.py` |
 
 ## What's Left, in Order
 
-### 1. Savings and reimbursement as first-class kinds
+### Phase 1 — Account Modes, Feed Truth & Safe Ingestion
+*Primitives 1 & 2: `Account` + `FeedCoverage` + `Ingestion` + `Reconciliation`*
 
-Transfer detection currently treats a chequing→TFSA contribution as a plain transfer. That keeps it out of spending, but nothing counts it as **savings**, so a savings scorecard can't be computed. Add a transaction kind (`spend | income | transfer | savings | reimbursement`) or equivalent flags:
+- Add `sync_mode`, `ownership_scope`, `ledger_role`, and decoupled `account_bindings` (with one-step remapping when an aggregator reissues `ACT-*` IDs).
+- Add a **Feed Coverage & Blind Spots** view/API returning per-account `covered_through` dates, period completeness (`complete | provisional`), and an **orphaned card-payment detector** for dead card feeds.
+- Upgrade CSV/statement ingestion: Wealthsimple credit-card, chequing, newer activities (`effective_date`/`net_cash_amount`/`account_id`), composite holdings account IDs, and balance-confirmation PDFs.
+- Add **±3-day fuzzy deduplication** in CSV preview, opening-balance date guards, non-empty payee / same-account mirror-pair rejection, and a **Bank-vs-Ledger Reconciliation** workflow (month-by-month delta table + single reconciliation adjustment vs backup-first clean rebuild).
 
-- Transfers into investment or savings accounts become `savings`.
-- Incoming money that offsets shared costs becomes `reimbursement`.
-- Every total and agent tool uses the kind.
+### Phase 2 — Transaction Semantics, Transfer Graph & Review Queue
+*Primitive 3 + `ProposalQueue`*
 
-Also add parity fixtures: a few known months with expected income, expenses and savings, checked against Loonatic's output.
+- Add first-class `kind` (`earned_income | other_income | expense | transfer | investment_contribution | reimbursement | refund | promotional_outlay | unclassified_outflow`) and optional `service_month` (`YYYY-MM`).
+- Implement transfer-graph savings math: separate `Net Saved = Earned Income − Reconciled Personal Spending` from `Net External Invested` (chequing → external investment/reserve minus same-period round-trips, excluding intra-institution rebalancing, split Registered vs Non-Registered).
+- Build a unified **Review Queue** (uncategorized rows, low-confidence AI suggestions, unpaired transfers, unclassified outflows, reimbursement/refund candidates, and staged proposals) with batch approval and totals preview.
+- Add a **one-way Actual Budget importer** to seed existing merchant→category rules cleanly for parallel runs, plus deterministic monthly parity fixtures in `backend/tests/`.
 
-### 2. Review queue (where Loonatic starts beating Actual)
+### Phase 3 — Versioned Month Close, Guardrails & Money Rules
+*Primitives 6 & 7: `Guardrail` + `MoneyRule` + `PeriodClose`*
 
-One screen listing:
+- Add configurable **Savings Targets** (monthly floor, stretch, per-paycheque target, green/yellow/red thresholds) and **2–5 Soft Guardrail Buckets** with calendar-accurate `$/day remaining` pace and habit-merchant counters.
+- Add declarative **Money-Rule Assertions** (registered contribution floor, reserve forbidden-outflow check, dormant/drawer-card check, shared-fund contribution check).
+- Build the **Versioned Period Close** engine (`draft | provisional | closed`): 2-table output (headline with 1× normalized loan run-rate / net-of-refunds / cash-timing + exclusive bucket breakdown with zero-drift sum assertion), non-destructive historical restatements, and JSON/Markdown exports.
 
-- uncategorized transactions
-- low-confidence AI categorizations
-- unpaired transfer candidates
-- reimbursement candidates
+### Phase 4 — Agent-Safe MCP & Stateful Briefings
+*Primitive 8: `MCP` + `BriefingState`*
 
-Approve in a batch with a preview of totals before applying, building on the existing bulk and rule-preview endpoints.
+- Expose a first-class **MCP endpoint** backed by the same REST primitives:
+  - Single batch `sync_accounts(account_ids=...)` returning HTTP 200 with structured per-account `{synced, failed, skipped}` (never throwing on one broken feed and tripping client circuit breakers).
+  - Consistent decimal-currency JSON, cursor pagination with no silent row caps, memo/notes text search, `uncategorized_only` filter, full account lifecycle CRUD, and `/health` + `db_fingerprint`.
+  - Proposal-staging tools (`propose_changes`, `get_review_queue`, `get_period_close`, `get_feed_coverage`, `reconcile_account`) so external agents never mutate raw ledger rows directly.
+- Upgrade `/api/briefings/transactions` with **stateful delta cursors** (only newly posted/changed items), **consecutive zero-row stale detection**, **weekly open-question throttling**, and **API-enforced audience scopes** (`owner_full | household_shared_only | redacted_context`).
 
-Add a **one-way import from Actual Budget** that turns already-cleaned merchant→category history into rules, so the parallel run starts from existing judgement.
+### Phase 5 — Cost Sharing, Shared Pot, Recoverables & Obligations
+*Primitives 4 & 5: `CostSharing` + `SharedFund` + `Recoverable` + `Obligation`*
 
-### 3. Savings scorecard and monthly P&L
-
-- **Savings target** in settings: a monthly amount, an optional per-paycheque amount, and yellow/red thresholds. Use it instead of the "Budgeting + goals" item from the old roadmap.
-- **Monthly P&L view.** Categories get a group (`core` or `one-off`). A fixed "loan run-rate" setting normalizes loan payments that land on uneven dates. Include a data-quality line.
-
-### 4. Agentic layer
-
-- A **proposals table**. The agent stages categorizations, kind changes and transfer pairings there; the user approves them in the review queue.
-- New agent tools: `get_review_queue`, `monthly_pnl`, `savings_scorecard`, `propose_changes`. Give the existing tools date-range parameters.
-- An **MCP endpoint** that exposes the same tools, so external agents (Codex, Claude, OpenClaw) can run weekly recon against Loonatic. While both ledgers run, the same agent can query both and compare them.
-
-### 5. Remaining parity with Actual
-
-- **Account reconciliation:** compare against a statement balance and flag the difference.
-- **Per-institution sync errors** surfaced in the UI, for example "auth required".
+- Build the vendor-agnostic **Cost-Sharing Adjustment Layer** (user-paid offsets, counterparty-paid items, off-feed shared items, counterparty net balance, settle-up alerts) with an adapter interface so external splitters (e.g., Tricount, CSV) plug in without coupling core.
+- Add **4-layer Shared Pot accounting** (`contribution`, `settlement_passthrough`, `withdrawal`, `interest`) with privacy-redacted shareable settle-up statements.
+- Add **Recoverables** (refunds, promotional cashback plays, fee/interest disputes, benefit claims, return windows) with credit auto-matching and follow-up dates.
+- Upgrade `Recurring` into **Obligations & Subscriptions** (annual 300–400d cadence, `keep | review | cancel | cancelled` verdicts, attached card, duplicate-vendor overlap alerts, 30-day renewal calendar, post-cancellation watchdog, and leakage/fee scanner).
 
 ## When Loonatic Replaces Actual
 
-Loonatic is "the better one" when all of these hold:
+Loonatic is ready to replace Actual Budget (and external close/tracker scripts) when all of these hold:
 
-- Its monthly P&L matches the parallel Actual recon within a small tolerance for 2–3 consecutive months.
-- Weekly cleanup takes less manual work than in Actual: fewer items in the queue, and no writes that silently fail to persist.
-- The scorecard and P&L come straight from Loonatic, with no external agent assembling a report.
+- Its monthly 2-table close matches the parallel Actual close within a small tolerance for 2–3 consecutive months, with zero-drift bucket checks and explicit blind spots.
+- Weekly cleanup and manual CSV imports take less effort than in Actual, with zero silent write failures, zero MCP crashes, and clean recovery from broken aggregator feeds.
+- The scorecard, period close, recoverables, renewals, and delta briefings come straight from Loonatic via UI, API, and MCP.
 
 ## Not Building
 
-- Envelope or category budgets, and budget alerts.
-- Multi-user support. Sharing is handled through reimbursements plus Splitwise.
-- PDF report export, benchmark comparisons, ACB and capital-gains summaries, CRA integration, crypto, Supabase or cloud sync.
-- In-app trade or DCA recommendations. Portfolio judgement stays outside the app.
+- Hardcoded third-party app dependencies in core (external splitters, chat platforms, or note apps integrate via adapters, webhooks, or MCP).
+- Rigid zero-based / every-dollar category envelope budgeting.
+- Multi-tenant hosted SaaS or cloud sync.
+- Tax filing / T-slip generation, ACB/capital-gains filing, crypto trading, or in-app brokerage execution.
 
 ## Related Docs
 
-- `docs/review.md`: architecture review of the April `main`. Many of its Phase 0–1 items, such as auth enforcement, migrations, transfer exclusion and payroll categorization, were addressed by the August ledger work.
+- [docs/primitives-architecture.md](primitives-architecture.md): detailed specification of the 8 core primitives.
+- [docs/review.md](review.md): historical architecture review of the April `main`.
+- [docs/briefing-integration-skill.md](briefing-integration-skill.md): automation and briefing API guide.

@@ -196,7 +196,7 @@ Briefing cadence, weekday, local time, and IANA timezone can be configured under
 ## 🗺️ Roadmap
 
 - **v0.1** (current): Foundation, ingestion, dashboard, recurring detection, planning, AI agent, command palette, theme toggle, snapshot browsing, Alembic migrations, Docker.
-- **Next**: Become a lighter, agentic alternative to Actual Budget: transaction kinds, a review queue, a savings scorecard and monthly P&L, and an MCP endpoint. See [docs/roadmap-actual-alternative.md](docs/roadmap-actual-alternative.md).
+- **Next**: Evolve into a lighter, agentic alternative to Actual Budget built on 8 composable primitives (feed coverage, safe ingestion & reconciliation, transaction kinds & transfer graph, cost-sharing & joint-pot accounting, recoverables & obligations, soft guardrails & money rules, versioned period closes, and an agent-safe MCP control plane). See [docs/primitives-architecture.md](docs/primitives-architecture.md) and [docs/roadmap-actual-alternative.md](docs/roadmap-actual-alternative.md).
 
 ## 🔒 Hardening Before You Ship
 
