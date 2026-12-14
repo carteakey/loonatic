@@ -160,6 +160,58 @@ def test_debit_credit_sort_keeps_empty_rows_last_and_currency_summary(client, db
     assert holdings_resp["holdings"][0]["account_name"] == "Chequing"
 
 
+def test_holdings_fx_allocation_history_and_diff(client, db, monkeypatch):
+    from backend.ingestion import fx as fx_mod
+
+    monkeypatch.setattr(settings, "PASSWORD", "")
+    monkeypatch.setattr(fx_mod, "fetch_rate_sync", lambda src, dst="CAD": (1.40, date(2026, 11, 30)) if src == "USD" else (1.0, date(2026, 11, 30)))
+
+    tfsa = Account(institution="Wealthsimple", name="TFSA", account_type=AccountType.TFSA, currency="CAD", on_budget=False, source=DataSource.WEALTHSIMPLE)
+    rrsp = Account(institution="Wealthsimple", name="RRSP", account_type=AccountType.RRSP, currency="CAD", on_budget=False, source=DataSource.WEALTHSIMPLE)
+    db.add_all([tfsa, rrsp])
+    db.flush()
+
+    db.add_all([
+        # Earlier snapshot: 2026-10-25
+        Holding(ticker="XEQT", asset_name="XEQT ETF", quantity=10.0, book_value=300.0, market_value=320.0, currency="CAD", as_of_date=date(2026, 10, 25), account_id=tfsa.id),
+        Holding(ticker="OLD", asset_name="Exited Co", quantity=5.0, book_value=50.0, market_value=60.0, currency="CAD", as_of_date=date(2026, 10, 25), account_id=tfsa.id),
+        Holding(ticker="AAPL", asset_name="Apple Inc", quantity=2.0, book_value=200.0, market_value=250.0, currency="USD", as_of_date=date(2026, 10, 25), account_id=rrsp.id),
+        # Later snapshot: 2026-11-30
+        Holding(ticker="XEQT", asset_name="XEQT ETF", quantity=15.0, book_value=450.0, market_value=510.0, currency="CAD", as_of_date=date(2026, 11, 30), account_id=tfsa.id),
+        Holding(ticker="AAPL", asset_name="Apple Inc", quantity=2.0, book_value=200.0, market_value=300.0, currency="USD", as_of_date=date(2026, 11, 30), account_id=rrsp.id),
+        Holding(ticker="NVDA", asset_name="NVIDIA Corp", quantity=1.0, book_value=100.0, market_value=120.0, currency="USD", as_of_date=date(2026, 11, 30), account_id=rrsp.id),
+    ])
+    db.commit()
+
+    # Latest holdings with CAD-equivalent FX conversion and allocation
+    latest = client.get("/api/holdings").json()
+    assert latest["fx"]["USD_CAD"]["rate"] == 1.4
+    # 510 CAD + (300 + 120) USD * 1.4 = 510 + 588 = 1098 CAD
+    assert latest["cad_equivalent"]["market_value"] == 1098.0
+    assert {row["account_type"] for row in latest["by_account_type"]} == {"tfsa", "rrsp"}
+    assert sum(row["share_pct"] for row in latest["by_account_type"]) == 100.0
+
+    # History series across both snapshots
+    hist = client.get("/api/holdings/history").json()
+    assert len(hist["series"]) == 2
+    assert hist["series"][0]["date"] == "2026-10-25"
+    assert hist["series"][1]["date"] == "2026-11-30"
+    assert hist["series"][0]["market_value_cad"] == 730.0  # 320 + 60 + 250*1.4
+    assert hist["series"][1]["market_value_cad"] == 1098.0
+    assert hist["summary"]["market_delta_cad"] == 368.0
+
+    # Diff between the two snapshots
+    diff = client.get("/api/holdings/diff?from_date=2026-10-25&to_date=2026-11-30").json()
+    assert diff["summary"]["added_count"] == 1
+    assert diff["summary"]["removed_count"] == 1
+    assert diff["summary"]["increased_count"] == 2
+    by_ticker = {c["ticker"]: c for c in diff["changes"]}
+    assert by_ticker["NVDA"]["status"] == "added"
+    assert by_ticker["OLD"]["status"] == "removed"
+    assert by_ticker["XEQT"]["quantity_delta"] == 5.0
+    assert by_ticker["AAPL"]["market_delta_cad"] == 70.0  # +50 USD * 1.4
+
+
 def test_csv_export_shape_contains_diagnostics_and_split_columns(client, monkeypatch):
     monkeypatch.setattr(settings, "PASSWORD", "")
     response = client.get("/api/transactions/export.csv?days=3650")

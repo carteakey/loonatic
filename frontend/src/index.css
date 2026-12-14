@@ -753,6 +753,91 @@ table.dense.density-comfortable td {
   background: transparent;
 }
 
+.pill-added {
+  border-color: var(--pos);
+  color: var(--pos);
+  background: var(--accent-tint);
+}
+
+.pill-removed {
+  border-color: var(--neg);
+  color: var(--neg);
+  background: rgba(224, 82, 72, 0.12);
+}
+
+/* Holdings allocation strip */
+.alloc-strip {
+  border: 1px solid var(--ink);
+  background: var(--paper-2);
+  padding: 8px 10px;
+  margin-bottom: var(--sp-3);
+}
+
+.alloc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.alloc-bar {
+  display: flex;
+  height: 10px;
+  width: 100%;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  overflow: hidden;
+  margin-bottom: 7px;
+}
+
+.alloc-seg {
+  height: 100%;
+  border-right: 1px solid var(--paper);
+  cursor: pointer;
+  transition: opacity 0.1s ease;
+}
+
+.alloc-seg:last-child { border-right: none; }
+.alloc-seg:hover { opacity: 0.8; }
+
+.alloc-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.alloc-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.alloc-item:hover {
+  border-color: var(--rule-2);
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.alloc-item.active {
+  border-color: var(--accent);
+  color: var(--ink);
+  background: var(--accent-tint);
+}
+
+.alloc-swatch {
+  width: 8px;
+  height: 8px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
 .mini-bar {
   display: inline-block;
   width: 36px;

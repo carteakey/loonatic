@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, or_
 from backend.db.database import get_db
 from backend.db.models import Transaction, Account, AccountType, Holding, Snapshot
+from backend.ingestion.fx import convert, get_rate_info_sync
 from backend.routers.holdings import latest_holdings
 
 router = APIRouter()
@@ -72,7 +73,16 @@ def get_dashboard(
     accounts = db.query(Account).all()
     holdings = latest_holdings(db)
     total_accounts = sum(a.balance for a in accounts)
-    total_holdings = sum(h.market_value for h in holdings)
+    fx_cache: dict[str, float] = {}
+    total_holdings = 0.0
+    for h in holdings:
+        ccy = (h.currency or "CAD").upper()
+        if ccy == "CAD":
+            total_holdings += h.market_value
+        else:
+            if ccy not in fx_cache:
+                fx_cache[ccy] = get_rate_info_sync(ccy, "CAD", db=db)["rate"]
+            total_holdings += convert(h.market_value, ccy, fx_cache[ccy])
 
     # Spending by category (exclude Transfer)
     category_spending = {}

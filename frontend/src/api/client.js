@@ -92,6 +92,14 @@ export const api = {
   // Holdings
   getHoldings: (asOf) => request(asOf ? `/holdings?as_of=${asOf}` : '/holdings'),
   getHoldingsDates: () => request('/holdings/dates'),
+  getHoldingsHistory: (accountId) => request(accountId ? `/holdings/history?account_id=${accountId}` : '/holdings/history'),
+  getHoldingsDiff: (params = {}) => {
+    const clean = Object.fromEntries(
+      Object.entries(params).filter(([_, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const qs = new URLSearchParams(clean).toString();
+    return request(`/holdings/diff${qs ? `?${qs}` : ''}`);
+  },
 
   // Import
   uploadCSV: async (file, accountId = null, bankHint = null) => {
