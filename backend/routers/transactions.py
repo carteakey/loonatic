@@ -8,6 +8,7 @@ from datetime import date as dt_date, timedelta
 from statistics import mean, median
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, HTTPException
 from fastapi.responses import StreamingResponse
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field, field_validator
 from backend.db.database import SessionLocal, get_db
@@ -22,9 +23,12 @@ SORT_COLUMNS = {
     "merchant": Transaction.merchant,
     "category": Transaction.category,
     "amount": Transaction.amount,
+    "debit": case((Transaction.amount < 0, -Transaction.amount), else_=0.0),
+    "credit": case((Transaction.amount > 0, Transaction.amount), else_=0.0),
     "account": Account.name,
     "account_name": Account.name,
     "source": Transaction.source,
+    "currency": Transaction.currency,
 }
 
 
@@ -98,6 +102,7 @@ def list_transactions(
     source: str = Query(None),
     account_id: int = Query(None),
     search: str = Query(None),
+    flow: str = Query(None),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     sort_by: str = Query("date"),
@@ -116,12 +121,60 @@ def list_transactions(
         source=source,
         account_id=account_id,
         search=search,
+        flow=flow,
         include_off_budget=include_off_budget,
     )
 
-    total = q.count()
+    agg = q.with_entities(
+        func.count(Transaction.id),
+        func.coalesce(func.sum(case((Transaction.amount < 0, -Transaction.amount), else_=0.0)), 0.0),
+        func.coalesce(func.sum(case((Transaction.amount > 0, Transaction.amount), else_=0.0)), 0.0),
+        func.coalesce(func.sum(case((Transaction.amount < 0, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Transaction.amount > 0, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Transaction.pending.is_(True), 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Transaction.category == "Transfer", 1), else_=0)), 0),
+    ).first()
+    total = int(agg[0] or 0) if agg else 0
+    debit_total = round(float(agg[1] or 0.0), 2) if agg else 0.0
+    credit_total = round(float(agg[2] or 0.0), 2) if agg else 0.0
+
+    ccy_rows = (
+        q.with_entities(
+            Transaction.currency,
+            func.count(Transaction.id),
+            func.coalesce(func.sum(case((Transaction.amount < 0, -Transaction.amount), else_=0.0)), 0.0),
+            func.coalesce(func.sum(case((Transaction.amount > 0, Transaction.amount), else_=0.0)), 0.0),
+        )
+        .group_by(Transaction.currency)
+        .all()
+    )
+    by_currency = {}
+    for ccy, cnt, deb, cred in ccy_rows:
+        code = (ccy or "CAD").upper()
+        d_val = round(float(deb or 0.0), 2)
+        c_val = round(float(cred or 0.0), 2)
+        by_currency[code] = {
+            "count": int(cnt or 0),
+            "debit_total": d_val,
+            "credit_total": c_val,
+            "net_total": round(c_val - d_val, 2),
+        }
+
     txs = _apply_transaction_sort(q, sort_by, sort_dir).offset(offset).limit(limit).all()
-    return {"total": total, "transactions": _serialize_transactions(txs, db)}
+    return {
+        "total": total,
+        "summary": {
+            "debit_total": debit_total,
+            "credit_total": credit_total,
+            "net_total": round(credit_total - debit_total, 2),
+            "debit_count": int(agg[3] or 0) if agg else 0,
+            "credit_count": int(agg[4] or 0) if agg else 0,
+            "pending_count": int(agg[5] or 0) if agg else 0,
+            "transfer_count": int(agg[6] or 0) if agg else 0,
+            "by_currency": by_currency,
+        },
+        "transactions": _serialize_transactions(txs, db),
+    }
 
 
 @router.get("/export.csv")
@@ -135,6 +188,7 @@ def export_transactions_csv(
     source: str = Query(None),
     account_id: int = Query(None),
     search: str = Query(None),
+    flow: str = Query(None),
     sort_by: str = Query("date"),
     sort_dir: str = Query("desc"),
     include_off_budget: bool = Query(False),
@@ -152,17 +206,23 @@ def export_transactions_csv(
             source=source,
             account_id=account_id,
             search=search,
+            flow=flow,
             include_off_budget=include_off_budget,
         )
     )
     txs = _apply_transaction_sort(q, sort_by, sort_dir).all()
     rows = _serialize_transactions(txs, db)
     output = io.StringIO()
-    writer = csv.DictWriter(output, fieldnames=[
-        "id", "date", "amount", "merchant", "normalized_merchant", "category",
-        "account_id", "account_name", "account_institution", "currency", "memo",
-        "pending", "category_reason", "parent_transaction_id", "split_group_id", "source",
-    ])
+    writer = csv.DictWriter(
+        output,
+        fieldnames=[
+            "id", "date", "debit", "credit", "amount", "merchant", "normalized_merchant",
+            "description", "category", "account_id", "account_name", "account_institution",
+            "account_type", "account_on_budget", "currency", "memo",
+            "pending", "category_reason", "parent_transaction_id", "split_group_id", "source",
+        ],
+        extrasaction="ignore",
+    )
     writer.writeheader()
     writer.writerows(rows)
     output.seek(0)
@@ -184,6 +244,7 @@ def _filtered_transaction_query(
     source: str | None = None,
     account_id: int | None = None,
     search: str | None = None,
+    flow: str | None = None,
     include_off_budget: bool = False,
 ):
     cutoff = start_date or (dt_date.today() - timedelta(days=days))
@@ -197,7 +258,8 @@ def _filtered_transaction_query(
         q = q.filter(Transaction.amount >= amount_min)
     if amount_max is not None:
         q = q.filter(Transaction.amount <= amount_max)
-    if not include_off_budget:
+    # When a specific account is explicitly selected, show its transactions even if off-budget.
+    if not include_off_budget and not account_id:
         from sqlalchemy import or_
         q = q.filter(
             or_(Transaction.account_id.is_(None), Account.on_budget.is_(True))
@@ -208,6 +270,16 @@ def _filtered_transaction_query(
         q = q.filter(Transaction.source == source)
     if account_id:
         q = q.filter(Transaction.account_id == account_id)
+    if flow:
+        flow_key = flow.strip().lower()
+        if flow_key == "debit":
+            q = q.filter(Transaction.amount < 0)
+        elif flow_key == "credit":
+            q = q.filter(Transaction.amount > 0)
+        elif flow_key == "pending":
+            q = q.filter(Transaction.pending.is_(True))
+        elif flow_key == "transfer":
+            q = q.filter(Transaction.category == "Transfer")
     if search:
         needle = f"%{search}%"
         from sqlalchemy import or_
@@ -221,8 +293,18 @@ def _filtered_transaction_query(
 
 
 def _apply_transaction_sort(q, sort_by: str, sort_dir: str):
-    col = SORT_COLUMNS.get((sort_by or "").lower(), Transaction.date)
-    ordered = col.asc() if (sort_dir or "").lower() == "asc" else col.desc()
+    key = (sort_by or "").lower()
+    is_asc = (sort_dir or "").lower() == "asc"
+    if key == "debit":
+        has_debit = case((Transaction.amount < 0, 0), else_=1)
+        val = SORT_COLUMNS["debit"]
+        return q.order_by(has_debit.asc(), val.asc() if is_asc else val.desc(), Transaction.date.desc(), Transaction.id.desc())
+    if key == "credit":
+        has_credit = case((Transaction.amount > 0, 0), else_=1)
+        val = SORT_COLUMNS["credit"]
+        return q.order_by(has_credit.asc(), val.asc() if is_asc else val.desc(), Transaction.date.desc(), Transaction.id.desc())
+    col = SORT_COLUMNS.get(key, Transaction.date)
+    ordered = col.asc() if is_asc else col.desc()
     return q.order_by(ordered, Transaction.id.desc())
 
 
@@ -238,19 +320,26 @@ def _serialize_transactions(txs: list[Transaction], db: Session) -> list[dict]:
             "id": tx.id,
             "date": tx.date.isoformat(),
             "amount": tx.amount,
+            "debit": round(abs(tx.amount), 2) if tx.amount < 0 else None,
+            "credit": round(tx.amount, 2) if tx.amount > 0 else None,
             "merchant": tx.merchant,
             "normalized_merchant": tx.normalized_merchant,
+            "description": tx.description,
             "category": tx.category,
             "account_id": tx.account_id,
             "account_name": accounts[tx.account_id].name if tx.account_id in accounts else None,
             "account_institution": accounts[tx.account_id].institution if tx.account_id in accounts else None,
+            "account_type": accounts[tx.account_id].account_type.value if tx.account_id in accounts and accounts[tx.account_id].account_type else None,
+            "account_on_budget": bool(accounts[tx.account_id].on_budget) if tx.account_id in accounts else True,
             "currency": tx.currency,
             "memo": tx.memo,
             "pending": bool(tx.pending),
             "category_reason": tx.category_reason or "unknown",
             "split_group_id": tx.split_group_id,
             "parent_transaction_id": tx.parent_transaction_id,
+            "sequence": tx.sequence or 0,
             "source": tx.source.value if tx.source else None,
+            "created_at": tx.created_at.isoformat() if tx.created_at else None,
         }
         for tx in txs
     ]
@@ -558,7 +647,31 @@ def reinfer_account_types(db: Session = Depends(get_db)):
 
 @router.get("/accounts")
 def list_accounts_for_filter(db: Session = Depends(get_db)):
-    accounts = db.query(Account).order_by(Account.institution, Account.name).all()
+    from backend.db.models import Holding
+    accounts = db.query(Account).order_by(Account.on_budget.desc(), Account.institution, Account.name).all()
+    tx_stats = {
+        acct_id: (int(cnt or 0), latest)
+        for acct_id, cnt, latest in (
+            db.query(Transaction.account_id, func.count(Transaction.id), func.max(Transaction.date))
+            .filter(Transaction.account_id.isnot(None), Transaction.split_parent.is_(False))
+            .group_by(Transaction.account_id)
+            .all()
+        )
+    }
+    latest_holding_date = db.query(func.max(Holding.as_of_date)).scalar()
+    holding_counts = (
+        {
+            acct_id: int(cnt or 0)
+            for acct_id, cnt in (
+                db.query(Holding.account_id, func.count(Holding.id))
+                .filter(Holding.as_of_date == latest_holding_date, Holding.account_id.isnot(None))
+                .group_by(Holding.account_id)
+                .all()
+            )
+        }
+        if latest_holding_date is not None
+        else {}
+    )
     return {
         "accounts": [
             {
@@ -572,6 +685,13 @@ def list_accounts_for_filter(db: Session = Depends(get_db)):
                 "last_sync_at": a.last_sync_at.isoformat() if a.last_sync_at else None,
                 "last_successful_balance_date": a.last_successful_balance_date.isoformat() if a.last_successful_balance_date else None,
                 "last_successful_transaction_date": a.last_successful_transaction_date.isoformat() if a.last_successful_transaction_date else None,
+                "transaction_count": tx_stats.get(a.id, (0, None))[0],
+                "latest_transaction_date": (
+                    tx_stats[a.id][1].isoformat()
+                    if a.id in tx_stats and tx_stats[a.id][1] is not None
+                    else None
+                ),
+                "holding_count": holding_counts.get(a.id, 0),
                 "last_sync_error": a.last_sync_error,
                 "simplefin_account_present": bool(a.simplefin_account_present),
                 "stale_reason": a.stale_reason,

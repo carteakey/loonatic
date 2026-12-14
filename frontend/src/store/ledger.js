@@ -56,13 +56,31 @@ export const useStore = create((set, get) => ({
   // Transactions
   selectedAccountId: '',
   setSelectedAccountId: (id) => set({ selectedAccountId: id }),
+  ledgerJumpFilter: null,
+  jumpToLedger: (patch = {}) => set({
+    ledgerJumpFilter: { ...patch, _ts: Date.now() },
+    selectedAccountId: patch.accountId !== undefined ? String(patch.accountId) : '',
+    currentView: 'transactions',
+  }),
+  clearLedgerJumpFilter: () => set({ ledgerJumpFilter: null }),
   transactions: [],
   transactionsTotal: 0,
+  transactionsSummary: null,
   transactionsLoading: false,
   fetchTransactions: async (params = {}) => {
     set({ transactionsLoading: true });
-    const data = await api.getTransactions(params);
-    set({ transactions: data.transactions || [], transactionsTotal: data.total || 0, transactionsLoading: false });
+    try {
+      const data = await api.getTransactions(params);
+      set({
+        transactions: data.transactions || [],
+        transactionsTotal: data.total || 0,
+        transactionsSummary: data.summary || null,
+        transactionsLoading: false,
+      });
+    } catch (err) {
+      set({ transactionsLoading: false });
+      throw err;
+    }
   },
 
   // Holdings

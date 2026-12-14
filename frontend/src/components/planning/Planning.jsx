@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api/client';
-import { formatCurrency, formatDate } from '../../utils/format';
+import { useStore } from '../../store/ledger';
+import { formatDate, formatDateCompact, formatMoney } from '../../utils/format';
 import { LineChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis, BarChart, Bar, Cell } from 'recharts';
+import SortTh from '../common/SortTh';
+
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 const PERIODS = [
   { p: '1M', l: '1M' },
@@ -33,7 +37,11 @@ function parseScenarioNumber(value) {
 }
 
 export default function Planning() {
+  const hideBalances = useStore((s) => s.hideBalances);
+  const jumpToLedger = useStore((s) => s.jumpToLedger);
+  const fmt = (v, ccy = 'CAD') => formatMoney(v, ccy, hideBalances);
   const [period, setPeriod] = useState('1Y');
+  const [obSort, setObSort] = useState({ by: 'monthlyEquivalent', dir: 'desc' });
   const [netWorth, setNetWorth] = useState(null);
   const [forecast, setForecast] = useState(null);
   const [accounts, setAccounts] = useState([]);
@@ -168,10 +176,10 @@ export default function Planning() {
     <>
       <div className="hero-stat">
         <div className="l">Planning · {period}</div>
-        <div className="v">{formatCurrency(planning.last)}</div>
+        <div className="v">{fmt(planning.last)}</div>
         <div className="d">
           {planning.delta >= 0 ? '+' : '-'}
-          <span className={planning.delta >= 0 ? 'pos' : 'neg'}>{formatCurrency(Math.abs(planning.delta))}</span>
+          <span className={planning.delta >= 0 ? 'pos' : 'neg'}>{fmt(Math.abs(planning.delta))}</span>
           {' '}({planning.deltaPct.toFixed(1)}%) from {planning.series[0] ? formatDate(planning.series[0].date) : '-'}
         </div>
       </div>
@@ -197,24 +205,24 @@ export default function Planning() {
         <div className="kpi">
           <div className="l">Cash Runway</div>
           <div className={`v ${planning.runwayMonths !== null && planning.runwayMonths < 3 ? 'neg' : ''}`}>{runwayLabel}</div>
-          <div className="d">{formatCurrency(planning.cashBalance)} cash</div>
+          <div className="d">{fmt(planning.cashBalance)} cash</div>
         </div>
         <div className="kpi">
           <div className="l">Monthly Burn</div>
-          <div className="v">{formatCurrency(planning.avgNetOutflow)}</div>
-          <div className="d">{formatCurrency(planning.avgMonthlyOut)} projected out</div>
+          <div className="v">{fmt(planning.avgNetOutflow)}</div>
+          <div className="d">{fmt(planning.avgMonthlyOut)} projected out</div>
         </div>
         <div className="kpi">
           <div className="l">3M Net</div>
           <div className={`v ${planning.threeMonthNet >= 0 ? 'pos' : 'neg'}`}>
-            {planning.threeMonthNet >= 0 ? '+' : '-'}{formatCurrency(Math.abs(planning.threeMonthNet))}
+            {planning.threeMonthNet >= 0 ? '+' : '-'}{fmt(Math.abs(planning.threeMonthNet))}
           </div>
           <div className="d">forecast cash surplus</div>
         </div>
         <div className="kpi">
           <div className="l">Recurring / Mo</div>
-          <div className="v">{formatCurrency(planning.recurringMonthly)}</div>
-          <div className="d">{formatCurrency(planning.recurringAnnual)} annualized</div>
+          <div className="v">{fmt(planning.recurringMonthly)}</div>
+          <div className="d">{fmt(planning.recurringAnnual)} annualized</div>
         </div>
       </div>
 
@@ -253,10 +261,10 @@ export default function Planning() {
           <div>
             <div className="block-title">Result</div>
             <div className="label mb-2">Projected Net Worth</div>
-            <div className="num" style={{ fontSize: 34, fontWeight: 700 }}>{formatCurrency(planning.projected12MonthNetWorth)}</div>
+            <div className="num" style={{ fontSize: 34, fontWeight: 700 }}>{fmt(planning.projected12MonthNetWorth)}</div>
             <div className="num mt-2">
               <span className={planning.scenarioDelta >= 0 ? 'pos' : 'neg'}>
-                {planning.scenarioDelta >= 0 ? '+' : '-'}{formatCurrency(Math.abs(planning.scenarioDelta))}
+                {planning.scenarioDelta >= 0 ? '+' : '-'}{fmt(Math.abs(planning.scenarioDelta))}
               </span>
               {' '}vs today
             </div>
@@ -304,11 +312,11 @@ export default function Planning() {
                 <div className="l">{m.label || m.month}</div>
                 <div className="v">
                   <span className={m.net >= 0 ? 'pos' : 'neg'}>
-                    {m.net >= 0 ? '+' : '-'}{formatCurrency(Math.abs(m.net))}
+                    {m.net >= 0 ? '+' : '-'}{fmt(Math.abs(m.net))}
                   </span>
                 </div>
                 <div className="d">
-                  +{formatCurrency(m.projected_in)} / -{formatCurrency(m.projected_out)}
+                  +{fmt(m.projected_in)} / -{fmt(m.projected_out)}
                 </div>
               </div>
             ))}
@@ -318,8 +326,8 @@ export default function Planning() {
             <ResponsiveContainer width="100%" height={220}>
               <BarChart data={planning.months} margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
                 <XAxis dataKey="label" tick={{ fontSize: 10 }} axisLine={{ stroke: 'var(--ink)' }} tickLine={false} />
-                <YAxis tick={{ fontSize: 10 }} axisLine={{ stroke: 'var(--ink)' }} tickLine={false} width={80} tickFormatter={(v) => formatCurrency(v)} />
-                <Tooltip formatter={(v) => formatCurrency(v)} />
+                <YAxis tick={{ fontSize: 10 }} axisLine={{ stroke: 'var(--ink)' }} tickLine={false} width={80} tickFormatter={(v) => fmt(v)} />
+                <Tooltip formatter={(v) => fmt(v)} />
                 <Bar dataKey="net" animationDuration={200}>
                   {planning.months.map((m, i) => (
                     <Cell key={i} fill={m.net >= 0 ? 'var(--pos)' : 'var(--neg)'} />
@@ -340,7 +348,7 @@ export default function Planning() {
           {ROOM_FIELDS.map(({ key, label }) => (
             <div key={key} className="kpi">
               <div className="l">{label}</div>
-              <div className="v">{room[key] === null || room[key] === undefined ? '-' : formatCurrency(room[key])}</div>
+              <div className="v">{room[key] === null || room[key] === undefined ? '-' : fmt(room[key])}</div>
               <div className="d">available room</div>
             </div>
           ))}
@@ -353,30 +361,55 @@ export default function Planning() {
             <h2>Recurring Obligations</h2>
             <span className="label num">{planning.obligations.length} detected</span>
           </div>
-          <div className="table-wrap">
+          <div className="table-wrap table-scroll" tabIndex={0} role="region" aria-label="Recurring obligations">
             <table className="dense">
               <thead>
                 <tr>
-                  <th>Merchant</th>
-                  <th className="r" style={{ width: 130 }}>Monthly Eq.</th>
-                  <th className="r" style={{ width: 130 }}>Annual</th>
-                  <th className="r" style={{ width: 100 }}>Cadence</th>
-                  <th style={{ width: 120 }}>Next Charge</th>
-                  <th className="r" style={{ width: 100 }}>Observed</th>
+                  <SortTh column="merchant" sort={obSort} onSort={(c) => setObSort((s) => s.by === c && s.dir === 'desc' ? { by: c, dir: 'asc' } : { by: c, dir: 'desc' })}>Merchant</SortTh>
+                  <SortTh column="monthlyEquivalent" sort={obSort} onSort={(c) => setObSort((s) => s.by === c && s.dir === 'desc' ? { by: c, dir: 'asc' } : { by: c, dir: 'desc' })} align="right" style={{ width: 120 }}>Monthly Eq.</SortTh>
+                  <SortTh column="annualCost" sort={obSort} onSort={(c) => setObSort((s) => s.by === c && s.dir === 'desc' ? { by: c, dir: 'asc' } : { by: c, dir: 'desc' })} align="right" style={{ width: 120 }}>Annual</SortTh>
+                  <SortTh column="cadence_days" sort={obSort} onSort={(c) => setObSort((s) => s.by === c && s.dir === 'desc' ? { by: c, dir: 'asc' } : { by: c, dir: 'desc' })} align="right" style={{ width: 88 }}>Cadence</SortTh>
+                  <SortTh column="nextCharge" sort={obSort} onSort={(c) => setObSort((s) => s.by === c && s.dir === 'desc' ? { by: c, dir: 'asc' } : { by: c, dir: 'desc' })} style={{ width: 108 }}>Next Charge</SortTh>
+                  <SortTh column="count" sort={obSort} onSort={(c) => setObSort((s) => s.by === c && s.dir === 'desc' ? { by: c, dir: 'asc' } : { by: c, dir: 'desc' })} align="right" style={{ width: 72 }}>Observed</SortTh>
                 </tr>
               </thead>
               <tbody>
-                {planning.obligations.slice(0, 30).map((r, i) => (
-                  <tr key={`${r.merchant}-${i}`}>
-                    <td>{r.merchant}</td>
-                    <td className="num r neg">-{formatCurrency(r.monthlyEquivalent)}</td>
-                    <td className="num r muted">{formatCurrency(r.annualCost)}</td>
-                    <td className="num r muted">{r.cadence_days}d</td>
-                    <td className="num muted">{r.nextCharge ? formatDate(r.nextCharge) : '-'}</td>
-                    <td className="num r muted">{r.count}x</td>
-                  </tr>
-                ))}
+                {[...planning.obligations]
+                  .sort((a, b) => {
+                    const factor = obSort.dir === 'asc' ? 1 : -1;
+                    if (obSort.by === 'merchant' || obSort.by === 'nextCharge') {
+                      return factor * collator.compare(a[obSort.by] || '', b[obSort.by] || '');
+                    }
+                    return factor * ((Number(a[obSort.by]) || 0) - (Number(b[obSort.by]) || 0));
+                  })
+                  .slice(0, 40)
+                  .map((r, i) => (
+                    <tr key={`${r.merchant}-${i}`}>
+                      <td>
+                        <button
+                          type="button"
+                          className="cell-link"
+                          onClick={() => jumpToLedger({ search: r.merchant, days: 365, periodKey: '365' })}
+                        >
+                          {r.merchant}
+                        </button>
+                      </td>
+                      <td className="num r neg">−{fmt(r.monthlyEquivalent)}</td>
+                      <td className="num r muted">{fmt(r.annualCost)}</td>
+                      <td className="num r muted">{r.cadence_days}d</td>
+                      <td className="num muted">{r.nextCharge ? formatDateCompact(r.nextCharge) : '—'}</td>
+                      <td className="num r muted">{r.count}×</td>
+                    </tr>
+                  ))}
               </tbody>
+              <tfoot>
+                <tr>
+                  <td className="muted">Total ({planning.obligations.length} obligations)</td>
+                  <td className="num r neg">−{fmt(planning.recurringMonthly)}</td>
+                  <td className="num r">{fmt(planning.recurringAnnual)}</td>
+                  <td colSpan={3} />
+                </tr>
+              </tfoot>
             </table>
           </div>
         </div>
@@ -392,10 +425,10 @@ export default function Planning() {
             <ResponsiveContainer width="100%" height={260}>
               <LineChart data={planning.series} margin={{ top: 10, right: 10, bottom: 0, left: 0 }}>
                 <XAxis dataKey="label" tick={{ fontSize: 10 }} axisLine={{ stroke: 'var(--ink)' }} tickLine={false} />
-                <YAxis tick={{ fontSize: 10 }} axisLine={{ stroke: 'var(--ink)' }} tickLine={false} width={80} tickFormatter={(v) => formatCurrency(v)} />
+                <YAxis tick={{ fontSize: 10 }} axisLine={{ stroke: 'var(--ink)' }} tickLine={false} width={80} tickFormatter={(v) => fmt(v)} />
                 <Tooltip
                   cursor={{ stroke: 'var(--ink)', strokeDasharray: '2 2' }}
-                  formatter={(v) => [formatCurrency(v), 'Net Worth']}
+                  formatter={(v) => [fmt(v), 'Net Worth']}
                 />
                 <Line type="monotone" dataKey="amount" stroke="var(--brass)" strokeWidth={2} dot={false} animationDuration={200} />
               </LineChart>

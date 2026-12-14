@@ -234,10 +234,37 @@ export default function ImportView() {
             {preview.bank || 'Detected bank'} · {preview.parsed_rows} parsed rows · database writes: {preview.writes_database ? 'yes' : 'no'}
           </div>
           {preview.warnings?.map((warning) => <div key={warning} className="status-box" style={{ marginBottom: 8 }}>{warning}</div>)}
-          <div className="table-wrap mb-3">
+          <div className="table-wrap mb-3" tabIndex={0} role="region" aria-label="CSV import preview">
             <table className="dense">
-              <thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th className="r">Amount</th><th>Memo</th></tr></thead>
-              <tbody>{preview.preview?.map((row, index) => <tr key={`${row.date}-${index}`}><td className="num">{row.date}</td><td>{row.merchant}</td><td>{row.category}</td><td className="num r">{row.amount}</td><td className="muted">{row.memo || '—'}</td></tr>)}</tbody>
+              <thead>
+                <tr>
+                  <th scope="col" style={{ width: 92 }}>Date</th>
+                  <th scope="col">Merchant</th>
+                  <th scope="col" style={{ width: 130 }}>Category</th>
+                  <th scope="col" className="r col-debit" style={{ width: 96 }}>Debit</th>
+                  <th scope="col" className="r col-credit" style={{ width: 96 }}>Credit</th>
+                  <th scope="col">Memo</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.preview?.map((row, index) => {
+                  const amt = Number(row.amount);
+                  return (
+                    <tr key={`${row.date}-${index}`}>
+                      <td className="num muted">{row.date}</td>
+                      <td>{row.merchant}</td>
+                      <td>{row.category}</td>
+                      <td className={`num r col-debit ${amt < 0 ? 'has-val' : 'col-empty'}`}>
+                        {amt < 0 ? Math.abs(amt).toFixed(2) : '—'}
+                      </td>
+                      <td className={`num r col-credit ${amt > 0 ? 'has-val' : 'col-empty'}`}>
+                        {amt > 0 ? amt.toFixed(2) : '—'}
+                      </td>
+                      <td className="muted">{row.memo || '—'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
             </table>
           </div>
           <div className="form-actions">

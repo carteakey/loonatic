@@ -481,6 +481,7 @@ function CategoriesPanel() {
 
 function RulesPanel() {
   const [rules, setRules] = useState(null);
+  const [ruleSearch, setRuleSearch] = useState('');
   const [categories, setCategories] = useState([]);
   const [recatRunning, setRecatRunning] = useState(false);
   const [recatResult, setRecatResult] = useState(null);
@@ -603,38 +604,63 @@ function RulesPanel() {
       {rules.length === 0 ? (
         <div className="label">No rules yet — rules are learned as you categorize.</div>
       ) : (
-        <div className="table-wrap">
-          <table className="dense">
-            <thead>
-              <tr>
-                <th>Pattern (Merchant)</th>
-                <th style={{ width: 200 }}>Category</th>
-                <th style={{ width: 80 }}></th>
-              </tr>
-            </thead>
-            <tbody>
-              {rules.map((r) => (
-                <tr key={r.id}>
-                  <td className="num">{r.pattern}</td>
-                  <td>
-                    <select
-                      value={r.category}
-                      onChange={(e) => updateRule(r.id, { category: e.target.value })}
-                      style={{ border: 'none', padding: '2px 4px' }}
-                    >
-                      {categories.map((c) => (
-                        <option key={c.id} value={c.name}>{c.name}</option>
-                      ))}
-                    </select>
-                  </td>
-                  <td>
-                    <button type="button" className="btn btn-ghost" onClick={() => deleteRule(r.id)}>Del</button>
-                  </td>
+        <>
+          <div className="ledger-controls">
+            <div className="ledger-controls-row">
+              <div className="search-box">
+                <input
+                  type="search"
+                  placeholder="Filter rules by pattern or category…"
+                  value={ruleSearch}
+                  onChange={(e) => setRuleSearch(e.target.value)}
+                  style={{ paddingLeft: 10 }}
+                  aria-label="Filter rules"
+                />
+              </div>
+              <span className="label num muted">
+                {rules.filter((r) => !ruleSearch.trim() || `${r.pattern} ${r.category}`.toLowerCase().includes(ruleSearch.trim().toLowerCase())).length} / {rules.length}
+              </span>
+            </div>
+          </div>
+          <div className="table-wrap table-scroll" tabIndex={0} role="region" aria-label="Categorization rules">
+            <table className="dense">
+              <thead>
+                <tr>
+                  <th scope="col">Pattern (Merchant)</th>
+                  <th scope="col" style={{ width: 68 }}>Mode</th>
+                  <th scope="col" className="r" style={{ width: 58 }}>Prio</th>
+                  <th scope="col" style={{ width: 200 }}>Category</th>
+                  <th scope="col" className="r" style={{ width: 68 }}>Action</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {rules
+                  .filter((r) => !ruleSearch.trim() || `${r.pattern} ${r.category}`.toLowerCase().includes(ruleSearch.trim().toLowerCase()))
+                  .map((r) => (
+                    <tr key={r.id}>
+                      <td className="num">{r.pattern}</td>
+                      <td><span className="pill pill-meta">{r.is_regex ? 'REGEX' : 'SUBSTR'}</span></td>
+                      <td className="num r muted">{r.priority ?? 0}</td>
+                      <td>
+                        <select
+                          value={r.category}
+                          onChange={(e) => updateRule(r.id, { category: e.target.value })}
+                          className="cat-select"
+                        >
+                          {categories.map((c) => (
+                            <option key={c.id} value={c.name}>{c.name}</option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="r">
+                        <button type="button" className="btn btn-sm btn-ghost neg" style={{ padding: '1px 6px', fontSize: 9.5 }} onClick={() => deleteRule(r.id)}>Del</button>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </>
   );

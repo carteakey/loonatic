@@ -28,7 +28,7 @@ function lastMonthRange() {
 }
 
 export default function Dashboard() {
-  const { dashboard, dashboardLoading, fetchDashboard } = useStore();
+  const { dashboard, dashboardLoading, fetchDashboard, jumpToLedger } = useStore();
   const hideBalances = useStore((s) => s.hideBalances);
   const [period, setPeriod] = useState(PERIODS[1]);
   const [categoryColors, setCategoryColors] = useState({});
@@ -112,20 +112,26 @@ export default function Dashboard() {
       <div className="grid-2 mb-5">
         <div>
           <div className="block-title">Spending by Category</div>
-          {(spending_breakdown || []).slice(0, 8).map((cat) => (
-            <div
+          {(spending_breakdown || []).slice(0, 10).map((cat) => (
+            <button
               key={cat.category}
+              type="button"
+              onClick={() => jumpToLedger({ category: cat.category, days: period.d || 90, periodKey: period.d ? period.key : '90' })}
+              title={`Filter Ledger by ${cat.category}`}
               style={{
                 display: 'grid',
-                gridTemplateColumns: '1fr 90px 48px 1fr',
+                gridTemplateColumns: '1fr 88px 44px 1fr',
                 alignItems: 'center',
                 gap: 'var(--sp-3)',
-                padding: 'var(--sp-2) 0',
+                width: '100%',
+                textAlign: 'left',
+                padding: '5px 4px',
                 borderBottom: '1px solid var(--rule)',
-                fontSize: 12,
+                fontSize: 11.5,
               }}
+              className="dash-cat-row"
             >
-              <span>{cat.category}</span>
+              <span className="truncate">{cat.category}</span>
               <span className="num text-right">{formatMoney(cat.amount, 'CAD', hideBalances)}</span>
               <span className="num text-right muted">{cat.pct_of_total}%</span>
               <div className="bar">
@@ -138,30 +144,43 @@ export default function Dashboard() {
                   }}
                 />
               </div>
-            </div>
+            </button>
           ))}
         </div>
 
         <div>
           <div className="block-title">Top Merchants</div>
-          <table className="dense" style={{ border: 'none' }}>
-            <thead>
-              <tr>
-                <th>Merchant</th>
-                <th className="r">Spent</th>
-                <th className="r">N</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(top_merchants || []).slice(0, 10).map((m, i) => (
-                <tr key={i}>
-                  <td>{m.merchant}</td>
-                  <td className="num r">{formatMoney(m.amount, 'CAD', hideBalances)}</td>
-                  <td className="num r muted">{m.count}</td>
+          <div className="table-wrap" style={{ border: 'none' }} tabIndex={0} role="region" aria-label="Top merchants">
+            <table className="dense">
+              <thead>
+                <tr>
+                  <th scope="col">Merchant</th>
+                  <th scope="col" className="r" style={{ width: 96 }}>Spent</th>
+                  <th scope="col" className="r" style={{ width: 82 }}>Avg/Tx</th>
+                  <th scope="col" className="r" style={{ width: 42 }}>N</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {(top_merchants || []).slice(0, 10).map((m, i) => (
+                  <tr key={i}>
+                    <td style={{ maxWidth: 220 }}>
+                      <button
+                        type="button"
+                        className="cell-link truncate"
+                        title={`Search "${m.merchant}" in Ledger`}
+                        onClick={() => jumpToLedger({ search: m.merchant, days: period.d || 90, periodKey: period.d ? period.key : '90' })}
+                      >
+                        {m.merchant}
+                      </button>
+                    </td>
+                    <td className="num r neg">{formatMoney(m.amount, 'CAD', hideBalances)}</td>
+                    <td className="num r muted">{formatMoney(m.count ? m.amount / m.count : 0, 'CAD', hideBalances)}</td>
+                    <td className="num r muted">{m.count}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 

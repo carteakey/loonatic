@@ -59,21 +59,36 @@ def list_holdings(
         query = query.filter(Holding.as_of_date == effective)
     holdings = query.all()
 
-    # Resolve account type labels for grouping
+    # Resolve account metadata for grouping
     acct_ids = {h.account_id for h in holdings if h.account_id}
-    acct_types = {
-        a.id: (a.account_type.value if a.account_type else None)
+    accts_by_id = {
+        a.id: a
         for a in db.query(Account).filter(Account.id.in_(acct_ids)).all()
     } if acct_ids else {}
 
     total_book = sum(h.book_value for h in holdings)
     total_market = sum(h.market_value for h in holdings)
 
+    by_currency: dict[str, dict] = {}
+    for h in holdings:
+        ccy = (h.currency or "CAD").upper()
+        bucket = by_currency.setdefault(ccy, {"count": 0, "book_value": 0.0, "market_value": 0.0})
+        bucket["count"] += 1
+        bucket["book_value"] += h.book_value
+        bucket["market_value"] += h.market_value
+    for ccy, bucket in by_currency.items():
+        gain = bucket["market_value"] - bucket["book_value"]
+        bucket["book_value"] = round(bucket["book_value"], 2)
+        bucket["market_value"] = round(bucket["market_value"], 2)
+        bucket["gain_loss"] = round(gain, 2)
+        bucket["gain_pct"] = round((gain / bucket["book_value"] * 100), 2) if bucket["book_value"] else 0.0
+
     return {
         "as_of": effective.isoformat() if effective else None,
         "total_book_value": round(total_book, 2),
         "total_market_value": round(total_market, 2),
         "total_gain_loss": round(total_market - total_book, 2),
+        "by_currency": by_currency,
         "holdings": [
             {
                 "id": h.id,
@@ -87,7 +102,12 @@ def list_holdings(
                 "currency": h.currency,
                 "as_of_date": h.as_of_date.isoformat() if h.as_of_date else None,
                 "account_id": h.account_id,
-                "account_type": acct_types.get(h.account_id),
+                "account_name": accts_by_id[h.account_id].name if h.account_id in accts_by_id else None,
+                "account_type": (
+                    accts_by_id[h.account_id].account_type.value
+                    if h.account_id in accts_by_id and accts_by_id[h.account_id].account_type
+                    else None
+                ),
             }
             for h in holdings
         ],

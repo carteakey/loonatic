@@ -1,25 +1,58 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, Download, Edit2, Plus, Save, Search, Split, Trash2, Undo2, X } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeftRight,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Edit2,
+  Plus,
+  Save,
+  Search,
+  SlidersHorizontal,
+  Split,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
 import { useStore } from '../../store/ledger';
 import { api } from '../../api/client';
-import { formatCurrency, formatDate } from '../../utils/format';
+import {
+  cn,
+  formatAccountType,
+  formatCategoryReason,
+  formatDateCompact,
+  formatMoney,
+  formatSource,
+  parseAccountLabel,
+} from '../../utils/format';
+import AccountPicker from '../common/AccountPicker';
+import SortTh from '../common/SortTh';
 
 const PERIODS = [
   { key: '30', d: 30, l: '30D' },
   { key: '90', d: 90, l: '90D' },
   { key: '365', d: 365, l: '1Y' },
-  { key: 'last_month', l: 'Last Month' },
+  { key: 'last_month', l: 'Last Mo' },
   { key: 'all', d: 3650, l: 'All' },
 ];
 
-const PAGE_SIZE = 100;
-const SAVED_VIEWS = [
-  { key: 'uncategorized', label: 'Uncategorized', patch: { category: 'Other' } },
-  { key: 'manual', label: 'Manual only', patch: { source: 'manual' } },
-  { key: 'off_budget', label: 'Off-budget', patch: { includeOffBudget: true } },
-  { key: 'subscriptions', label: 'Subscriptions', patch: { category: 'Subscriptions' } },
-  { key: 'last_30', label: 'Last 30 days', patch: { days: 30, periodKey: '30' } },
+const DENSITIES = [
+  { key: 'ultra', label: 'Ultra' },
+  { key: 'compact', label: 'Compact' },
+  { key: 'comfortable', label: 'Comfy' },
 ];
+
+const PAGE_SIZES = [50, 100, 250];
+
+const SAVED_VIEWS = [
+  { key: 'uncategorized', label: 'Uncategorized (Other)', patch: { category: 'Other', flow: '' } },
+  { key: 'pending', label: 'Pending only', patch: { flow: 'pending', category: '' } },
+  { key: 'transfers', label: 'Transfers only', patch: { flow: 'transfer', category: '' } },
+  { key: 'manual', label: 'Manual only', patch: { source: 'manual', flow: '' } },
+  { key: 'off_budget', label: 'All + Off-budget', patch: { includeOffBudget: true, accountId: '', flow: '' } },
+  { key: 'subscriptions', label: 'Subscriptions', patch: { category: 'Subscriptions', flow: '' } },
+];
+
 const emptyForm = {
   date: new Date().toISOString().slice(0, 10),
   merchant: '',
@@ -47,12 +80,14 @@ function lastMonthRange() {
 function readLedgerUrlState() {
   const query = new URLSearchParams(window.location.search);
   const bool = (value) => value === '1' || value === 'true';
+  const rawLimit = Number(query.get('limit'));
   return {
     days: Number(query.get('days')) || 30,
     periodKey: query.get('period') || '30',
     search: query.get('search') || '',
     category: query.get('category') || '',
     sourceFilter: query.get('source') || '',
+    flow: query.get('flow') || '',
     accountId: query.get('account_id') || '',
     includeOffBudget: bool(query.get('include_off_budget')),
     startDate: query.get('start_date') || '',
@@ -60,18 +95,49 @@ function readLedgerUrlState() {
     amountMin: query.get('amount_min') || '',
     amountMax: query.get('amount_max') || '',
     page: Number(query.get('page')) || 0,
+    pageSize: PAGE_SIZES.includes(rawLimit) ? rawLimit : 100,
     sort: { by: query.get('sort_by') || 'date', dir: query.get('sort_dir') || 'desc' },
   };
 }
 
+/**
+ * Determine whether `description` adds meaningful context beyond `merchant`
+ * (e.g. dividend security details, trade info) rather than just echoing "Purchase: <merchant>".
+ */
+function usefulDescription(tx) {
+  const desc = (tx.description || '').trim();
+  if (!desc) return '';
+  const merchant = (tx.normalized_merchant || tx.merchant || '').trim().toLowerCase();
+  const lowered = desc.toLowerCase();
+  if (!merchant) return desc;
+  if (lowered === merchant) return '';
+  if (lowered === `purchase: ${merchant}` || lowered === `payment: ${merchant}`) return '';
+  return desc;
+}
+
 export default function Transactions() {
-  const { transactions, transactionsTotal, transactionsLoading, fetchTransactions, selectedAccountId, setSelectedAccountId, setView } = useStore();
+  const {
+    transactions,
+    transactionsTotal,
+    transactionsSummary,
+    transactionsLoading,
+    fetchTransactions,
+    selectedAccountId,
+    setSelectedAccountId,
+    ledgerJumpFilter,
+    clearLedgerJumpFilter,
+    hideBalances,
+    setView,
+  } = useStore();
+
   const initialUrlState = useMemo(() => readLedgerUrlState(), []);
   const [days, setDays] = useState(initialUrlState.days);
   const [periodKey, setPeriodKey] = useState(initialUrlState.periodKey);
+  const [searchInput, setSearchInput] = useState(initialUrlState.search);
   const [search, setSearch] = useState(initialUrlState.search);
   const [category, setCategory] = useState(initialUrlState.category);
   const [sourceFilter, setSourceFilter] = useState(initialUrlState.sourceFilter);
+  const [flow, setFlow] = useState(initialUrlState.flow);
   const [accountId, setAccountId] = useState(selectedAccountId || initialUrlState.accountId);
   const [includeOffBudget, setIncludeOffBudget] = useState(initialUrlState.includeOffBudget);
   const [startDate, setStartDate] = useState(initialUrlState.startDate);
@@ -79,17 +145,25 @@ export default function Transactions() {
   const [amountMin, setAmountMin] = useState(initialUrlState.amountMin);
   const [amountMax, setAmountMax] = useState(initialUrlState.amountMax);
   const [page, setPage] = useState(initialUrlState.page);
+  const [pageSize, setPageSize] = useState(initialUrlState.pageSize);
   const [sort, setSort] = useState(initialUrlState.sort);
   const [selected, setSelected] = useState(new Set());
+  const [expandedId, setExpandedId] = useState(null);
   const [categories, setCategories] = useState([]);
   const [accounts, setAccounts] = useState([]);
-  const [accountSearch, setAccountSearch] = useState('');
-  const [advancedOpen, setAdvancedOpen] = useState(Boolean(initialUrlState.startDate || initialUrlState.endDate || initialUrlState.amountMin || initialUrlState.amountMax || initialUrlState.includeOffBudget));
-  const [density, setDensity] = useState(
-    localStorage.getItem('loonatic_ledger_density')
-    || localStorage.getItem('autofin_ledger_density')
-    || 'comfortable'
+  const [advancedOpen, setAdvancedOpen] = useState(
+    Boolean(
+      initialUrlState.startDate
+      || initialUrlState.endDate
+      || initialUrlState.amountMin
+      || initialUrlState.amountMax
+      || initialUrlState.sourceFilter,
+    ),
   );
+  const [density, setDensity] = useState(() => {
+    const saved = localStorage.getItem('loonatic_ledger_density');
+    return ['ultra', 'compact', 'comfortable'].includes(saved) ? saved : 'compact';
+  });
   const [savedView, setSavedView] = useState('');
   const [showManual, setShowManual] = useState(false);
   const [manualForm, setManualForm] = useState(emptyForm);
@@ -102,6 +176,45 @@ export default function Transactions() {
 
   const manualAccounts = accounts.filter((a) => a.source === 'manual');
 
+  // Debounce merchant/description search and reset to page 0 when query changes
+  useEffect(() => {
+    const handle = window.setTimeout(() => {
+      setSearch((prev) => {
+        if (prev !== searchInput) setPage(0);
+        return searchInput;
+      });
+    }, 180);
+    return () => window.clearTimeout(handle);
+  }, [searchInput]);
+
+  // Sync cross-view jump filters (e.g. clicking a category/merchant on Dashboard or an account on Accounts)
+  useEffect(() => {
+    if (!ledgerJumpFilter) return;
+    if (ledgerJumpFilter.accountId !== undefined) setAccountId(String(ledgerJumpFilter.accountId));
+    if (ledgerJumpFilter.category !== undefined) setCategory(ledgerJumpFilter.category);
+    if (ledgerJumpFilter.search !== undefined) {
+      setSearchInput(ledgerJumpFilter.search);
+      setSearch(ledgerJumpFilter.search);
+    }
+    if (ledgerJumpFilter.days !== undefined) {
+      setDays(ledgerJumpFilter.days);
+      setPeriodKey(ledgerJumpFilter.periodKey || String(ledgerJumpFilter.days));
+      setStartDate('');
+      setEndDate('');
+    }
+    if (ledgerJumpFilter.includeOffBudget !== undefined) setIncludeOffBudget(Boolean(ledgerJumpFilter.includeOffBudget));
+    setPage(0);
+    clearLedgerJumpFilter();
+  }, [ledgerJumpFilter, clearLedgerJumpFilter]);
+
+  // Sync direct selectedAccountId updates from store
+  useEffect(() => {
+    if (selectedAccountId && String(selectedAccountId) !== String(accountId)) {
+      setAccountId(String(selectedAccountId));
+      setPage(0);
+    }
+  }, [selectedAccountId]);
+
   const params = useMemo(() => ({
     days,
     start_date: startDate || undefined,
@@ -110,16 +223,17 @@ export default function Transactions() {
     amount_max: amountMax || undefined,
     category: category || undefined,
     source: sourceFilter || undefined,
+    flow: flow || undefined,
     account_id: accountId || undefined,
     search: search || undefined,
     include_off_budget: includeOffBudget,
-    limit: PAGE_SIZE,
-    offset: page * PAGE_SIZE,
+    limit: pageSize,
+    offset: page * pageSize,
     sort_by: sort.by,
     sort_dir: sort.dir,
-  }), [days, startDate, endDate, amountMin, amountMax, category, sourceFilter, accountId, search, includeOffBudget, page, sort]);
+  }), [days, startDate, endDate, amountMin, amountMax, category, sourceFilter, flow, accountId, search, includeOffBudget, page, pageSize, sort]);
 
-  const refresh = () => fetchTransactions(params);
+  const refresh = () => fetchTransactions(params).catch((e) => showStatus('error', e.message));
 
   useEffect(() => {
     api.getCategories().then((d) => setCategories(d.categories || [])).catch(() => {});
@@ -134,16 +248,30 @@ export default function Transactions() {
   useEffect(() => {
     const query = new URLSearchParams();
     Object.entries({
-      days, period: periodKey, search, category, account_id: accountId,
-      source: sourceFilter, include_off_budget: includeOffBudget ? '1' : '', start_date: startDate,
-      end_date: endDate, amount_min: amountMin, amount_max: amountMax,
-      page, sort_by: sort.by, sort_dir: sort.dir,
+      days,
+      period: periodKey,
+      search,
+      category,
+      account_id: accountId,
+      source: sourceFilter,
+      flow,
+      include_off_budget: includeOffBudget ? '1' : '',
+      start_date: startDate,
+      end_date: endDate,
+      amount_min: amountMin,
+      amount_max: amountMax,
+      page,
+      limit: pageSize !== 100 ? pageSize : '',
+      sort_by: sort.by,
+      sort_dir: sort.dir,
     }).forEach(([key, value]) => {
-      if (value !== undefined && value !== null && value !== '' && !(key === 'page' && value === 0)) query.set(key, value);
+      if (value !== undefined && value !== null && value !== '' && !(key === 'page' && value === 0)) {
+        query.set(key, value);
+      }
     });
     const next = `${window.location.pathname}${query.toString() ? `?${query}` : ''}`;
     window.history.replaceState(null, '', next);
-  }, [days, periodKey, search, category, sourceFilter, accountId, includeOffBudget, startDate, endDate, amountMin, amountMax, page, sort]);
+  }, [days, periodKey, search, category, sourceFilter, flow, accountId, includeOffBudget, startDate, endDate, amountMin, amountMax, page, pageSize, sort]);
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -154,13 +282,16 @@ export default function Transactions() {
       if (event.key === 'Escape') {
         if (document.activeElement === searchRef.current) searchRef.current.blur();
         if (selected.size) setSelected(new Set());
+        if (expandedId !== null) setExpandedId(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selected]);
+  }, [selected, expandedId]);
 
-  const pageCount = Math.max(1, Math.ceil(transactionsTotal / PAGE_SIZE));
+  const pageCount = Math.max(1, Math.ceil(transactionsTotal / pageSize));
+  const rangeStart = transactionsTotal === 0 ? 0 : page * pageSize + 1;
+  const rangeEnd = Math.min(transactionsTotal, (page + 1) * pageSize);
 
   const showStatus = (type, text) => {
     setStatus({ type, text });
@@ -178,8 +309,11 @@ export default function Transactions() {
 
   const handleCategoryChange = async (tx, newCategory) => {
     const previousCategory = tx.category;
+    const previousReason = tx.category_reason;
     useStore.setState((s) => ({
-      transactions: s.transactions.map((t) => (t.id === tx.id ? { ...t, category: newCategory } : t)),
+      transactions: s.transactions.map((t) => (
+        t.id === tx.id ? { ...t, category: newCategory, category_reason: 'manual' } : t
+      )),
     }));
     try {
       await api.updateTransaction(tx.id, { category: newCategory, save_rule: true });
@@ -187,7 +321,9 @@ export default function Transactions() {
       showStatus('success', `Saved category for ${tx.merchant}.`);
     } catch (e) {
       useStore.setState((s) => ({
-        transactions: s.transactions.map((t) => (t.id === tx.id ? { ...t, category: previousCategory } : t)),
+        transactions: s.transactions.map((t) => (
+          t.id === tx.id ? { ...t, category: previousCategory, category_reason: previousReason } : t
+        )),
       }));
       showStatus('error', `Update failed: ${e.message}`);
     }
@@ -356,8 +492,6 @@ export default function Transactions() {
     });
   };
 
-  const sortCls = (by) => (sort.by === by ? `sortable sorted ${sort.dir}` : 'sortable');
-
   const setPeriod = (period) => {
     setPeriodKey(period.key);
     setPage(0);
@@ -376,10 +510,11 @@ export default function Transactions() {
   const clearFilters = () => {
     setDays(30);
     setPeriodKey('30');
+    setSearchInput('');
     setSearch('');
-    setAccountSearch('');
     setCategory('');
     setSourceFilter('');
+    setFlow('');
     setAccountId('');
     setSelectedAccountId('');
     setIncludeOffBudget(false);
@@ -391,142 +526,311 @@ export default function Transactions() {
     setSort({ by: 'date', dir: 'desc' });
     setSelected(new Set());
     setSavedView('');
+    setExpandedId(null);
   };
 
-  const applySavedView = (view) => {
-    if (!view) {
+  const applySavedView = (viewKey) => {
+    if (!viewKey) {
       clearFilters();
       return;
     }
-    const next = SAVED_VIEWS.find((candidate) => candidate.key === view);
+    const next = SAVED_VIEWS.find((candidate) => candidate.key === viewKey);
     if (!next) return;
-    setSavedView(view);
+    setSavedView(viewKey);
     setPage(0);
-    if (next.patch.days) setDays(next.patch.days);
-    if (next.patch.periodKey) setPeriodKey(next.patch.periodKey);
-    if (next.patch.category) setCategory(next.patch.category);
-    if (next.patch.source) setSourceFilter(next.patch.source);
+    if (next.patch.days !== undefined) setDays(next.patch.days);
+    if (next.patch.periodKey !== undefined) setPeriodKey(next.patch.periodKey);
+    if (next.patch.category !== undefined) setCategory(next.patch.category);
+    if (next.patch.source !== undefined) setSourceFilter(next.patch.source);
+    if (next.patch.flow !== undefined) setFlow(next.patch.flow);
+    if (next.patch.accountId !== undefined) {
+      setAccountId(next.patch.accountId);
+      setSelectedAccountId(next.patch.accountId);
+    }
     if (next.patch.includeOffBudget !== undefined) setIncludeOffBudget(next.patch.includeOffBudget);
   };
 
+  const handleDensity = (next) => {
+    setDensity(next);
+    localStorage.setItem('loonatic_ledger_density', next);
+  };
+
+  const handleManualClick = () => {
+    if (manualAccounts.length === 0) {
+      showStatus('error', 'No manual account yet — create one in Accounts first.');
+      return;
+    }
+    setShowManual((prev) => !prev);
+  };
+
   const allVisibleSelected = transactions.length > 0 && transactions.every((t) => selected.has(t.id));
-  const accountCounts = useMemo(() => {
-    const map = new Map();
-    (transactions || []).forEach((t) => {
-      if (!t.account_id) return;
-      map.set(t.account_id, (map.get(t.account_id) || 0) + 1);
-    });
-    return map;
+
+  const activeAdvancedCount = [startDate, endDate, amountMin, amountMax, sourceFilter, savedView].filter(Boolean).length;
+  const hasAnyFilter = Boolean(
+    accountId || includeOffBudget || search || category || sourceFilter || flow
+    || startDate || endDate || amountMin || amountMax || periodKey !== '30',
+  );
+
+  // Compute current page debit/credit subtotals & detect mixed currencies
+  const pageTotals = useMemo(() => {
+    const ccys = new Set();
+    let debit = 0;
+    let credit = 0;
+    for (const tx of transactions) {
+      ccys.add((tx.currency || 'CAD').toUpperCase());
+      if (tx.debit != null) debit += tx.debit;
+      else if (tx.amount < 0) debit += Math.abs(tx.amount);
+      if (tx.credit != null) credit += tx.credit;
+      else if (tx.amount > 0) credit += tx.amount;
+    }
+    const ccyList = [...ccys];
+    return {
+      debit,
+      credit,
+      currency: ccyList.length === 1 ? ccyList[0] : null,
+      mixed: ccyList.length > 1,
+    };
   }, [transactions]);
 
-  const visibleAccounts = useMemo(() => {
-    const needle = accountSearch.trim().toLowerCase();
-    return needle
-      ? accounts.filter((account) => `${account.name} ${account.institution}`.toLowerCase().includes(needle))
-      : accounts;
-  }, [accounts, accountSearch]);
+  const summaryCurrencies = useMemo(() => {
+    const byCcy = transactionsSummary?.by_currency;
+    if (!byCcy) return [];
+    return Object.entries(byCcy).sort((a, b) => b[1].count - a[1].count);
+  }, [transactionsSummary]);
+
+  const selectedAccount = useMemo(
+    () => accounts.find((a) => String(a.id) === String(accountId)) || null,
+    [accounts, accountId],
+  );
 
   return (
     <>
-      <div className="section-head">
-        <h2>Ledger</h2>
-        <span className="label num">{transactionsTotal} rows</span>
+      <div className="section-head" style={{ marginBottom: 'var(--sp-3)', padding: 'var(--sp-2) 0' }}>
+        <h2>
+          Ledger
+          {selectedAccount && (
+            <span className="muted" style={{ fontWeight: 400, marginLeft: 8, fontSize: 10 }}>
+              / {parseAccountLabel(selectedAccount.name).label}
+            </span>
+          )}
+        </h2>
+        <span className="label num">
+          {transactionsTotal.toLocaleString('en-CA')} rows
+          {selectedAccount && !selectedAccount.on_budget ? ' · off-budget' : ''}
+        </span>
       </div>
 
-      {accounts.length > 0 && (
-        <div>
-          {accounts.length > 6 && (
-            <div className="flex items-center gap-2 mb-2" style={{ maxWidth: 360 }}>
-              <Search size={13} className="muted" />
-              <input type="search" value={accountSearch} onChange={(event) => setAccountSearch(event.target.value)} placeholder="SEARCH ACCOUNTS..." aria-label="Search accounts" />
-            </div>
-          )}
-        <div className="chips ledger-chip-scroll">
-          <button type="button" className={`chip ${!accountId ? 'active' : ''}`} onClick={() => { setAccountId(''); setSelectedAccountId(''); setPage(0); }}>
-            All <span className="count">{transactionsTotal}</span>
-          </button>
-          {visibleAccounts.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              className={`chip ${String(accountId) === String(a.id) ? 'active' : ''}`}
-              onClick={() => {
-                const newId = String(accountId) === String(a.id) ? '' : String(a.id);
-                setAccountId(newId);
-                setSelectedAccountId(newId);
-                setPage(0);
-              }}
-              title={`${a.institution} · ${a.currency} · balance ${a.balance}`}
-            >
-              {a.name}
-              {accountCounts.has(a.id) && <span className="count">{accountCounts.get(a.id)}</span>}
-            </button>
-          ))}
-        </div>
-        </div>
-      )}
+      {/* Unified dense control bar */}
+      <div className="ledger-controls">
+        <div className="ledger-controls-row">
+          <AccountPicker
+            accounts={accounts}
+            value={accountId}
+            includeOffBudget={includeOffBudget}
+            hideBalances={hideBalances}
+            onChange={({ accountId: nextId, includeOffBudget: nextOff }) => {
+              setAccountId(nextId);
+              setSelectedAccountId(nextId);
+              if (nextOff !== undefined) setIncludeOffBudget(nextOff);
+              setPage(0);
+            }}
+          />
 
-      <div className="ledger-toolbar">
-        {PERIODS.map((period) => (
-          <button key={period.key} type="button" className={`btn ${period.key === periodKey ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setPeriod(period)}>
-            {period.l}
+          <div className="seg-group" role="group" aria-label="Time window">
+            {PERIODS.map((period) => (
+              <button
+                key={period.key}
+                type="button"
+                className={period.key === periodKey ? 'active' : ''}
+                onClick={() => setPeriod(period)}
+              >
+                {period.l}
+              </button>
+            ))}
+          </div>
+
+          <div className="search-box">
+            <Search size={12} aria-hidden="true" />
+            <input
+              ref={searchRef}
+              type="search"
+              placeholder="Search merchant, desc, memo… (/)"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  setSearch(searchInput);
+                  setPage(0);
+                }
+              }}
+              aria-label="Search transactions"
+            />
+            {searchInput && (
+              <button
+                type="button"
+                className="search-box-clear"
+                aria-label="Clear search"
+                onClick={() => { setSearchInput(''); setSearch(''); setPage(0); }}
+              >
+                <X size={11} />
+              </button>
+            )}
+          </div>
+
+          <select
+            value={category}
+            onChange={(e) => { setCategory(e.target.value); setPage(0); }}
+            aria-label="Category filter"
+            style={{ maxWidth: 155 }}
+          >
+            <option value="">All Categories</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.name}>{c.icon ? `${c.icon} ` : ''}{c.name}</option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            className={cn('btn btn-sm', (advancedOpen || activeAdvancedCount > 0) ? 'btn-primary' : 'btn-ghost')}
+            onClick={() => setAdvancedOpen((prev) => !prev)}
+            aria-expanded={advancedOpen}
+          >
+            <SlidersHorizontal size={12} />
+            Filters{activeAdvancedCount > 0 ? ` (${activeAdvancedCount})` : ''}
           </button>
-        ))}
-        <select value={category} onChange={(e) => { setCategory(e.target.value); setPage(0); }} aria-label="Category filter">
-          <option value="">ALL CATEGORIES</option>
-          {categories.map((c) => <option key={c.id} value={c.name}>{c.icon ? `${c.icon} ` : ''}{c.name}</option>)}
-        </select>
-        <input ref={searchRef} type="search" placeholder="SEARCH MERCHANTS... (/)" value={search} onChange={(e) => setSearch(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && refresh()} aria-label="Search merchants" />
-        <select value={savedView} onChange={(event) => applySavedView(event.target.value)} aria-label="Saved ledger view">
-          <option value="">SAVED VIEWS</option>
-          {SAVED_VIEWS.map((view) => <option key={view.key} value={view.key}>{view.label}</option>)}
-        </select>
-        <select value={density} onChange={(event) => { setDensity(event.target.value); localStorage.setItem('loonatic_ledger_density', event.target.value); }} aria-label="Ledger row density">
-          <option value="compact">COMPACT ROWS</option>
-          <option value="comfortable">COMFORTABLE ROWS</option>
-        </select>
-        <details className="ledger-advanced" open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}>
-          <summary>Advanced filters</summary>
-          <div className="flex gap-2" style={{ flexWrap: 'wrap' }}>
-            <input type="date" value={startDate} onChange={(e) => { setStartDate(e.target.value); setPeriodKey('custom'); setPage(0); }} aria-label="Start date" />
-            <input type="date" value={endDate} onChange={(e) => { setEndDate(e.target.value); setPeriodKey('custom'); setPage(0); }} aria-label="End date" />
-            <input type="number" placeholder="MIN $" value={amountMin} onChange={(e) => { setAmountMin(e.target.value); setPage(0); }} aria-label="Minimum amount" />
-            <input type="number" placeholder="MAX $" value={amountMax} onChange={(e) => { setAmountMax(e.target.value); setPage(0); }} aria-label="Maximum amount" />
-            <button type="button" className={`toggle ${includeOffBudget ? 'on' : ''}`} onClick={() => { setIncludeOffBudget(!includeOffBudget); setPage(0); }}>
+
+          <div className="toolbar-spacer" />
+
+          <div className="seg-group" role="group" aria-label="Table row density">
+            {DENSITIES.map((d) => (
+              <button
+                key={d.key}
+                type="button"
+                className={density === d.key ? 'active' : ''}
+                onClick={() => handleDensity(d.key)}
+              >
+                {d.label}
+              </button>
+            ))}
+          </div>
+
+          {hasAnyFilter && (
+            <button type="button" className="btn btn-sm btn-ghost" onClick={clearFilters} title="Reset all filters">
+              <X size={12} /> Reset
+            </button>
+          )}
+
+          <button type="button" className="btn btn-sm btn-ghost" onClick={downloadCsv} title="Export filtered CSV" aria-label="Export filtered CSV">
+            <Download size={12} /> CSV
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={handleManualClick}
+            title={manualAccounts.length === 0 ? 'Requires a manual account (create in Accounts)' : 'Add manual transaction'}
+          >
+            <Plus size={12} /> Manual
+          </button>
+        </div>
+
+        {advancedOpen && (
+          <div className="advanced-drawer">
+            <label className="field-inline">
+              From
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => { setStartDate(e.target.value); setPeriodKey('custom'); setPage(0); }}
+                aria-label="Start date"
+              />
+            </label>
+            <label className="field-inline">
+              To
+              <input
+                type="date"
+                value={endDate}
+                onChange={(e) => { setEndDate(e.target.value); setPeriodKey('custom'); setPage(0); }}
+                aria-label="End date"
+              />
+            </label>
+            <label className="field-inline">
+              Min $
+              <input
+                type="number"
+                placeholder="-500"
+                value={amountMin}
+                onChange={(e) => { setAmountMin(e.target.value); setPage(0); }}
+                style={{ width: 84 }}
+                aria-label="Minimum signed amount"
+              />
+            </label>
+            <label className="field-inline">
+              Max $
+              <input
+                type="number"
+                placeholder="500"
+                value={amountMax}
+                onChange={(e) => { setAmountMax(e.target.value); setPage(0); }}
+                style={{ width: 84 }}
+                aria-label="Maximum signed amount"
+              />
+            </label>
+            <select
+              value={sourceFilter}
+              onChange={(e) => { setSourceFilter(e.target.value); setPage(0); }}
+              aria-label="Source filter"
+            >
+              <option value="">All Sources</option>
+              <option value="wealthsimple">Wealthsimple</option>
+              <option value="simplefin">SimpleFIN</option>
+              <option value="manual">Manual</option>
+              <option value="csv_td">TD CSV</option>
+              <option value="csv_rbc">RBC CSV</option>
+              <option value="csv_scotiabank">Scotiabank CSV</option>
+              <option value="csv_bmo">BMO CSV</option>
+              <option value="csv_cibc">CIBC CSV</option>
+            </select>
+            <select
+              value={savedView}
+              onChange={(e) => applySavedView(e.target.value)}
+              aria-label="Saved ledger view"
+            >
+              <option value="">Presets…</option>
+              {SAVED_VIEWS.map((view) => (
+                <option key={view.key} value={view.key}>{view.label}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className={cn('toggle', includeOffBudget && 'on')}
+              onClick={() => { setIncludeOffBudget(!includeOffBudget); setPage(0); }}
+            >
               <div className="toggle-knob" />
-              <span className="toggle-label">Off-Budget</span>
+              <span className="toggle-label">Incl. Off-Budget</span>
             </button>
           </div>
-        </details>
-        <button type="button" className="btn btn-ghost" onClick={clearFilters}>
-          <X size={14} /> Clear
-        </button>
-        <button type="button" className="btn btn-ghost" onClick={downloadCsv} title="Export filtered CSV" aria-label="Export filtered CSV">
-          <Download size={14} /> CSV
-        </button>
-        <button type="button" className="btn btn-primary" onClick={() => setShowManual(!showManual)} title="Add manual transaction" aria-label="Add manual transaction" disabled={manualAccounts.length === 0}>
-          <Plus size={14} /> Manual
-        </button>
+        )}
       </div>
 
-      {manualAccounts.length === 0 && (
-        <div className="block mb-4" style={{ maxWidth: 720 }}>
-          <div className="label mb-2">Manual Account Required</div>
-          <div className="muted" style={{ fontSize: 12 }}>Create a manual account in Accounts before adding manual transactions.</div>
-          <button type="button" className="btn btn-primary mt-4" onClick={() => setView('accounts')}>
-            <Plus size={14} /> Add Account
-          </button>
-        </div>
-      )}
-
       {status && (
-        <div className={`status-box ${status.type === 'error' ? 'neg' : 'pos'}`}>
-          {status.text}
-          {undoState && status.type === 'success' && (
-            <button type="button" className="btn btn-ghost" style={{ marginLeft: 12 }} onClick={undoCategoryChange} disabled={mutating}>
-              <Undo2 size={13} /> Undo
+        <div className={cn('status-box', status.type === 'error' ? 'neg' : 'pos')}>
+          <span>{status.text}</span>
+          <span className="flex items-center gap-2">
+            {status.type === 'error' && manualAccounts.length === 0 && status.text.includes('Accounts') && (
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => setView('accounts')}>
+                Go to Accounts →
+              </button>
+            )}
+            {undoState && status.type === 'success' && (
+              <button type="button" className="btn btn-sm btn-ghost" onClick={undoCategoryChange} disabled={mutating}>
+                <Undo2 size={12} /> Undo
+              </button>
+            )}
+            <button type="button" className="icon-btn" onClick={() => setStatus(null)} aria-label="Dismiss status">
+              <X size={11} />
             </button>
-          )}
+          </span>
         </div>
       )}
 
@@ -568,21 +872,117 @@ export default function Transactions() {
         <div className="bulk-bar">
           <span className="selection-count">{selected.size} selected</span>
           <select defaultValue="" onChange={(e) => e.target.value && bulkCategory(e.target.value)} aria-label="Bulk category" disabled={mutating}>
-            <option value="">SET CATEGORY</option>
+            <option value="">Set Category…</option>
             {categories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
           </select>
-          <button type="button" className="btn btn-ghost" onClick={() => bulkMark('transfer')} disabled={mutating}><ArrowLeftRight size={14} /> Transfer</button>
-          <button type="button" className="btn btn-ghost" onClick={() => bulkMark('other')} disabled={mutating}>Other</button>
-          <button type="button" className="btn btn-ghost" onClick={bulkDelete} disabled={mutating}><Trash2 size={14} /> Delete Manual</button>
-          <button type="button" className="btn btn-ghost" onClick={() => setSelected(new Set())}><X size={14} /> Clear</button>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => bulkMark('transfer')} disabled={mutating}>
+            <ArrowLeftRight size={12} /> Transfer
+          </button>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => bulkMark('other')} disabled={mutating}>
+            Other
+          </button>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={bulkDelete} disabled={mutating}>
+            <Trash2 size={12} /> Delete Manual
+          </button>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelected(new Set())}>
+            <X size={12} /> Clear
+          </button>
         </div>
       )}
 
-      <div className="table-wrap">
-        <table className={`dense ledger-table density-${density}`}>
+      {/* Filtered Summary & Flow Filter Strip */}
+      {transactionsSummary && (
+        <div className="summary-strip">
+          <div className="summary-metrics">
+            {summaryCurrencies.length > 1 ? (
+              summaryCurrencies.map(([ccy, bucket]) => (
+                <span key={ccy} className="summary-metric">
+                  <span className="pill pill-meta">{ccy}</span>
+                  <span className="neg">−{formatMoney(bucket.debit_total, ccy, hideBalances)}</span>
+                  <span className="dim">/</span>
+                  <span className="pos">+{formatMoney(bucket.credit_total, ccy, hideBalances)}</span>
+                  <span className={cn('c', bucket.net_total >= 0 ? 'pos' : 'neg')}>
+                    (net {bucket.net_total >= 0 ? '+' : '−'}{formatMoney(Math.abs(bucket.net_total), ccy, hideBalances)})
+                  </span>
+                </span>
+              ))
+            ) : (
+              <>
+                <span className="summary-metric">
+                  <span className="k">Debits</span>
+                  <span className="neg">
+                    −{formatMoney(transactionsSummary.debit_total, summaryCurrencies[0]?.[0] || 'CAD', hideBalances)}
+                  </span>
+                  <span className="c">({transactionsSummary.debit_count})</span>
+                </span>
+                <span className="summary-metric">
+                  <span className="k">Credits</span>
+                  <span className="pos">
+                    +{formatMoney(transactionsSummary.credit_total, summaryCurrencies[0]?.[0] || 'CAD', hideBalances)}
+                  </span>
+                  <span className="c">({transactionsSummary.credit_count})</span>
+                </span>
+                <span className="summary-metric">
+                  <span className="k">Net</span>
+                  <span className={transactionsSummary.net_total >= 0 ? 'pos' : 'neg'}>
+                    {transactionsSummary.net_total >= 0 ? '+' : '−'}
+                    {formatMoney(Math.abs(transactionsSummary.net_total), summaryCurrencies[0]?.[0] || 'CAD', hideBalances)}
+                  </span>
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="flow-pills" role="group" aria-label="Flow filter">
+            <button
+              type="button"
+              className={cn('flow-pill', !flow && 'active')}
+              onClick={() => { setFlow(''); setPage(0); }}
+            >
+              All <span className="cnt">{transactionsTotal}</span>
+            </button>
+            <button
+              type="button"
+              className={cn('flow-pill', flow === 'debit' && 'active')}
+              onClick={() => { setFlow(flow === 'debit' ? '' : 'debit'); setPage(0); }}
+            >
+              Debits <span className="cnt">{transactionsSummary.debit_count}</span>
+            </button>
+            <button
+              type="button"
+              className={cn('flow-pill', flow === 'credit' && 'active')}
+              onClick={() => { setFlow(flow === 'credit' ? '' : 'credit'); setPage(0); }}
+            >
+              Credits <span className="cnt">{transactionsSummary.credit_count}</span>
+            </button>
+            {(transactionsSummary.pending_count > 0 || flow === 'pending') && (
+              <button
+                type="button"
+                className={cn('flow-pill', flow === 'pending' && 'active')}
+                onClick={() => { setFlow(flow === 'pending' ? '' : 'pending'); setPage(0); }}
+              >
+                Pending <span className="cnt">{transactionsSummary.pending_count}</span>
+              </button>
+            )}
+            {(transactionsSummary.transfer_count > 0 || flow === 'transfer') && (
+              <button
+                type="button"
+                className={cn('flow-pill', flow === 'transfer' && 'active')}
+                onClick={() => { setFlow(flow === 'transfer' ? '' : 'transfer'); setPage(0); }}
+              >
+                Transfers <span className="cnt">{transactionsSummary.transfer_count}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Dense Ledger Table */}
+      <div className="table-wrap table-scroll" tabIndex={0} role="region" aria-label="Transactions ledger">
+        <table className={cn('dense ledger-table', `density-${density}`)}>
           <thead>
             <tr>
-              <th style={{ width: 36 }}>
+              <th scope="col" style={{ width: 28, textAlign: 'center' }}>
                 <input
                   type="checkbox"
                   checked={allVisibleSelected}
@@ -590,76 +990,293 @@ export default function Transactions() {
                   aria-label="Select visible transactions"
                 />
               </th>
-              <th className={sortCls('date')} style={{ width: 90 }} onClick={() => toggleSort('date')}>Date</th>
-              <th className={sortCls('merchant')} onClick={() => toggleSort('merchant')}>Merchant</th>
-              <th className={sortCls('account_name')} style={{ width: 140 }} onClick={() => toggleSort('account_name')}>Account</th>
-              <th className={sortCls('category')} style={{ width: 180 }} onClick={() => toggleSort('category')}>Category</th>
-              <th className={`r ${sortCls('amount')}`} style={{ width: 140 }} onClick={() => toggleSort('amount')}>Amount</th>
-              <th style={{ width: 70 }}>Ccy</th>
-              <th style={{ width: 120 }}></th>
+              <SortTh column="date" sort={sort} onSort={toggleSort} style={{ width: 92 }}>Date</SortTh>
+              <SortTh column="merchant" sort={sort} onSort={toggleSort}>Merchant / Details</SortTh>
+              <SortTh column="account_name" sort={sort} onSort={toggleSort} style={{ width: 170 }}>Account</SortTh>
+              <SortTh column="category" sort={sort} onSort={toggleSort} style={{ width: 175 }}>Category</SortTh>
+              <SortTh column="source" sort={sort} onSort={toggleSort} style={{ width: 58 }}>Src</SortTh>
+              <SortTh column="debit" sort={sort} onSort={toggleSort} align="right" className="col-debit" style={{ width: 108 }}>Debit</SortTh>
+              <SortTh column="credit" sort={sort} onSort={toggleSort} align="right" className="col-credit" style={{ width: 108 }}>Credit</SortTh>
+              <SortTh column="currency" sort={sort} onSort={toggleSort} style={{ width: 46 }}>Ccy</SortTh>
+              <th scope="col" style={{ width: 76, textAlign: 'right' }}>Meta</th>
             </tr>
           </thead>
           <tbody>
             {transactions.map((tx) => {
               const cat = categories.find((c) => c.name === tx.category);
               const isManual = tx.source === 'manual';
+              const isExpanded = expandedId === tx.id;
+              const isSelected = selected.has(tx.id);
+              const debitVal = tx.debit != null ? tx.debit : (tx.amount < 0 ? Math.abs(tx.amount) : null);
+              const creditVal = tx.credit != null ? tx.credit : (tx.amount > 0 ? tx.amount : null);
+              const extraDesc = usefulDescription(tx);
+              const subtitle = tx.memo || extraDesc;
+              const acctParsed = parseAccountLabel(tx.account_name);
+              const acctType = formatAccountType(tx.account_type);
+              const srcMeta = formatSource(tx.source);
+              const reasonMeta = formatCategoryReason(tx.category_reason);
+
               return (
-                <tr key={tx.id}>
-                  <td><input type="checkbox" checked={selected.has(tx.id)} onChange={() => toggleSelected(tx.id)} aria-label={`Select ${tx.merchant}`} /></td>
-                  <td className="num muted">{formatDate(tx.date)}</td>
-                  <td>
-                    <div>
+                <Fragment key={tx.id}>
+                  <tr
+                    className={cn(
+                      isSelected && 'row-selected',
+                      isExpanded && 'row-expanded',
+                      tx.account_on_budget === false && 'row-off-budget',
+                    )}
+                    onDoubleClick={() => setExpandedId(isExpanded ? null : tx.id)}
+                  >
+                    <td style={{ textAlign: 'center' }}>
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelected(tx.id)}
+                        aria-label={`Select ${tx.merchant}`}
+                      />
+                    </td>
+                    <td className="num muted">{formatDateCompact(tx.date)}</td>
+                    <td style={{ maxWidth: 360 }}>
                       <div className="merchant-cell">
-                        <span>{tx.normalized_merchant || tx.merchant}</span>
-                        {tx.pending && <span className="label pending-label">PENDING</span>}
+                        <span className="merchant-primary" title={tx.description || tx.merchant}>
+                          {tx.normalized_merchant || tx.merchant}
+                        </span>
+                        {tx.pending && <span className="pill pill-pending">PEND</span>}
+                        {tx.category === 'Transfer' && <span className="pill pill-xfer">XFER</span>}
+                        {tx.parent_transaction_id && <span className="pill pill-split">SPLIT</span>}
+                        {tx.account_on_budget === false && <span className="pill pill-off" title="Off-budget account">OFF</span>}
                       </div>
-                      {tx.memo && <div className="ledger-memo">{tx.memo}</div>}
-                    </div>
-                  </td>
-                  <td className="muted truncate" title={tx.account_name}>{tx.account_name}</td>
-                  <td>
-                    <select value={tx.category || 'Other'} onChange={(e) => handleCategoryChange(tx, e.target.value)} className="cat-select" disabled={mutating} title={`Category source: ${tx.category_reason || 'unknown'}`}>
-                      {categories.map((c) => <option key={c.id} value={c.name}>{c.icon ? `${c.icon} ` : ''}{c.name}</option>)}
-                      {!cat && tx.category && <option value={tx.category}>{tx.category}</option>}
-                    </select>
-                    <div className="diagnostic-label">{tx.category_reason || 'unknown'}</div>
-                  </td>
-                  <td className={`num r ${tx.amount >= 0 ? 'pos' : 'neg'}`}>
-                    {tx.amount >= 0 ? '+' : '-'}{formatCurrency(Math.abs(tx.amount), tx.currency)}
-                  </td>
-                  <td className="num muted">{tx.currency}</td>
-                  <td>
-                    <div className="row-actions">
-                      {isManual && (
-                        <>
-                          {!tx.parent_transaction_id && (
-                            <button type="button" className="icon-btn" onClick={() => setSplitTarget(tx)} title="Split transaction" aria-label="Split transaction" disabled={mutating}>
-                              <Split size={14} />
-                            </button>
-                          )}
-                          <button type="button" className="icon-btn" onClick={() => setEditing({ ...tx })} title="Edit transaction" aria-label="Edit transaction">
-                            <Edit2 size={14} />
-                          </button>
-                          <button type="button" className="icon-btn" onClick={() => deleteManual(tx)} title="Delete transaction" aria-label="Delete transaction" disabled={mutating}>
-                            <Trash2 size={14} />
-                          </button>
-                        </>
+                      {subtitle && (
+                        <div className="merchant-sub" title={subtitle}>
+                          {tx.memo ? `Note: ${tx.memo}` : extraDesc}
+                        </div>
                       )}
-                    </div>
-                  </td>
-                </tr>
+                    </td>
+                    <td style={{ maxWidth: 170 }}>
+                      <div className="ledger-acct-cell">
+                        {tx.account_type && (
+                          <span className="pill pill-type" title={acctType.label}>{acctType.short}</span>
+                        )}
+                        {tx.account_id ? (
+                          <button
+                            type="button"
+                            className="cell-link truncate muted"
+                            title={`${tx.account_institution ? `${tx.account_institution} · ` : ''}${tx.account_name || 'Unassigned'} (click to filter)`}
+                            onClick={() => {
+                              const next = String(accountId) === String(tx.account_id) ? '' : String(tx.account_id);
+                              setAccountId(next);
+                              setSelectedAccountId(next);
+                              setPage(0);
+                            }}
+                          >
+                            {acctParsed.label}
+                          </button>
+                        ) : (
+                          <span className="dim">Unassigned</span>
+                        )}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="cat-cell">
+                        <select
+                          value={tx.category || 'Other'}
+                          onChange={(e) => handleCategoryChange(tx, e.target.value)}
+                          className="cat-select"
+                          disabled={mutating}
+                          aria-label={`Category for ${tx.merchant}`}
+                          title={`${tx.category || 'Other'} · ${reasonMeta.label}`}
+                        >
+                          {categories.map((c) => (
+                            <option key={c.id} value={c.name}>{c.icon ? `${c.icon} ` : ''}{c.name}</option>
+                          ))}
+                          {!cat && tx.category && <option value={tx.category}>{tx.category}</option>}
+                        </select>
+                        <span className="pill pill-meta" title={reasonMeta.label}>{reasonMeta.short}</span>
+                      </div>
+                    </td>
+                    <td>
+                      <span className="pill pill-meta" title={`Source: ${srcMeta.label}`}>
+                        {srcMeta.short}
+                      </span>
+                    </td>
+                    <td className={cn('num r col-debit', debitVal !== null ? 'has-val' : 'col-empty')}>
+                      {debitVal !== null ? formatMoney(debitVal, tx.currency, hideBalances) : '—'}
+                    </td>
+                    <td className={cn('num r col-credit', creditVal !== null ? 'has-val' : 'col-empty')}>
+                      {creditVal !== null ? formatMoney(creditVal, tx.currency, hideBalances) : '—'}
+                    </td>
+                    <td className="num muted">{tx.currency || 'CAD'}</td>
+                    <td>
+                      <div className="row-actions">
+                        {isManual && (
+                          <>
+                            {!tx.parent_transaction_id && (
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                onClick={() => setSplitTarget(tx)}
+                                title="Split transaction"
+                                aria-label="Split transaction"
+                                disabled={mutating}
+                              >
+                                <Split size={12} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={() => setEditing({ ...tx })}
+                              title="Edit transaction"
+                              aria-label="Edit transaction"
+                            >
+                              <Edit2 size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={() => deleteManual(tx)}
+                              title="Delete transaction"
+                              aria-label="Delete transaction"
+                              disabled={mutating}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          className={cn('icon-btn', isExpanded && 'active')}
+                          onClick={() => setExpandedId(isExpanded ? null : tx.id)}
+                          title={isExpanded ? 'Hide metadata' : 'Inspect full metadata'}
+                          aria-label={isExpanded ? 'Hide transaction metadata' : 'Inspect transaction metadata'}
+                          aria-expanded={isExpanded}
+                        >
+                          {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+
+                  {isExpanded && (
+                    <tr className="tx-detail-row">
+                      <td colSpan={10}>
+                        <div className="tx-detail-grid">
+                          <div className="tx-detail-item">
+                            <div className="k">Raw Merchant</div>
+                            <div className="v num">{tx.merchant || '—'}</div>
+                          </div>
+                          {tx.normalized_merchant && tx.normalized_merchant !== tx.merchant && (
+                            <div className="tx-detail-item">
+                              <div className="k">Normalized</div>
+                              <div className="v">{tx.normalized_merchant}</div>
+                            </div>
+                          )}
+                          <div className="tx-detail-item span-2">
+                            <div className="k">Full Description</div>
+                            <div className="v">{tx.description || '—'}</div>
+                          </div>
+                          {tx.memo && (
+                            <div className="tx-detail-item span-2">
+                              <div className="k">Memo</div>
+                              <div className="v">{tx.memo}</div>
+                            </div>
+                          )}
+                          <div className="tx-detail-item">
+                            <div className="k">Account</div>
+                            <div className="v">
+                              {tx.account_institution ? `${tx.account_institution} · ` : ''}
+                              {tx.account_name || 'Unassigned'}
+                              {' '}({acctType.label} · {tx.account_on_budget === false ? 'Off-budget' : 'On-budget'})
+                            </div>
+                          </div>
+                          <div className="tx-detail-item">
+                            <div className="k">Classification</div>
+                            <div className="v">
+                              {tx.category || 'Other'} · {reasonMeta.label}
+                            </div>
+                          </div>
+                          <div className="tx-detail-item">
+                            <div className="k">Status &amp; Source</div>
+                            <div className="v num">
+                              {tx.pending ? 'PENDING' : 'POSTED'} · {srcMeta.label} · TX #{tx.id}
+                              {tx.split_group_id ? ` · split ${tx.split_group_id.slice(0, 8)}` : ''}
+                            </div>
+                          </div>
+                          <div className="tx-detail-item">
+                            <div className="k">Signed Amount / Imported</div>
+                            <div className="v num">
+                              {tx.amount >= 0 ? '+' : '−'}{formatMoney(Math.abs(tx.amount), tx.currency, hideBalances)} {tx.currency}
+                              {tx.created_at ? ` · added ${formatDateCompact(tx.created_at)}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               );
             })}
           </tbody>
+
+          {transactions.length > 0 && (
+            <tfoot>
+              <tr>
+                <td colSpan={6} className="muted">
+                  {pageCount > 1
+                    ? `Page subtotal (${transactions.length} of ${transactionsTotal.toLocaleString('en-CA')} rows)`
+                    : `Total (${transactions.length} rows)`}
+                  {pageTotals.mixed ? ' · Mixed currencies' : ''}
+                </td>
+                <td className="num r neg col-debit">
+                  {pageTotals.mixed
+                    ? '—'
+                    : (pageTotals.debit > 0 ? formatMoney(pageTotals.debit, pageTotals.currency || 'CAD', hideBalances) : '—')}
+                </td>
+                <td className="num r pos col-credit">
+                  {pageTotals.mixed
+                    ? '—'
+                    : (pageTotals.credit > 0 ? formatMoney(pageTotals.credit, pageTotals.currency || 'CAD', hideBalances) : '—')}
+                </td>
+                <td className="num muted">{pageTotals.currency || 'MIX'}</td>
+                <td />
+              </tr>
+            </tfoot>
+          )}
         </table>
-        {transactionsLoading && <div className="loading label" style={{ padding: 'var(--sp-4)' }}>Loading...</div>}
-        {!transactionsLoading && transactions.length === 0 && <div className="label" style={{ padding: 'var(--sp-5)' }}>Quiet lake — no transactions match.</div>}
+
+        {transactionsLoading && <div className="loading label" style={{ padding: 'var(--sp-4)' }}>Loading…</div>}
+        {!transactionsLoading && transactions.length === 0 && (
+          <div className="label" style={{ padding: 'var(--sp-5)' }}>Quiet lake — no transactions match.</div>
+        )}
       </div>
 
+      {/* Dense pagination bar */}
       <div className="pager">
-        <button type="button" className="btn btn-ghost" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>Prev</button>
-        <span className="num muted">Page {page + 1} / {pageCount}</span>
-        <button type="button" className="btn btn-ghost" disabled={page + 1 >= pageCount} onClick={() => setPage((p) => p + 1)}>Next</button>
+        <span className="muted">
+          {transactionsTotal > 0
+            ? `Showing ${rangeStart.toLocaleString('en-CA')}–${rangeEnd.toLocaleString('en-CA')} of ${transactionsTotal.toLocaleString('en-CA')}`
+            : '0 transactions'}
+        </span>
+
+        <div className="pager-actions">
+          <div className="seg-group" role="group" aria-label="Rows per page">
+            {PAGE_SIZES.map((sz) => (
+              <button
+                key={sz}
+                type="button"
+                className={pageSize === sz ? 'active' : ''}
+                onClick={() => { setPageSize(sz); setPage(0); }}
+              >
+                {sz}
+              </button>
+            ))}
+          </div>
+
+          <button type="button" className="btn btn-sm btn-ghost" disabled={page === 0} onClick={() => setPage(0)}>«</button>
+          <button type="button" className="btn btn-sm btn-ghost" disabled={page === 0} onClick={() => setPage((p) => Math.max(0, p - 1))}>Prev</button>
+          <span className="num muted" style={{ padding: '0 4px' }}>{page + 1} / {pageCount}</span>
+          <button type="button" className="btn btn-sm btn-ghost" disabled={page + 1 >= pageCount} onClick={() => setPage((p) => p + 1)}>Next</button>
+          <button type="button" className="btn btn-sm btn-ghost" disabled={page + 1 >= pageCount} onClick={() => setPage(pageCount - 1)}>»</button>
+        </div>
       </div>
 
       {editing && (
@@ -674,7 +1291,6 @@ export default function Transactions() {
           disabled={mutating}
         />
       )}
-
     </>
   );
 }
@@ -699,7 +1315,7 @@ function TransactionForm({ title, form, setForm, accounts, categories, onCancel,
       <div className="block-title">{title}</div>
       <input type="date" value={form.date || ''} onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))} />
       <input placeholder="MERCHANT" value={form.merchant || ''} onChange={(e) => setForm((f) => ({ ...f, merchant: e.target.value }))} onBlur={lookupSuggestions} />
-      <input type="number" step="0.01" placeholder="AMOUNT" value={form.amount ?? ''} onChange={(e) => setForm((f) => ({ ...f, amount: e.target.value }))} />
+      <input type="number" step="0.01" placeholder="AMOUNT (-debit)" value={form.amount ?? ''} onChange={(e) => setForm((f) => ({ ...f, amount: e.target.value }))} />
       <select value={form.account_id || ''} onChange={(e) => setForm((f) => ({ ...f, account_id: e.target.value }))}>
         <option value="">MANUAL ACCOUNT</option>
         {accounts.map((a) => <option key={a.id} value={a.id}>{a.institution} · {a.name}</option>)}
@@ -719,8 +1335,8 @@ function TransactionForm({ title, form, setForm, accounts, categories, onCancel,
       <input placeholder="CCY" value={form.currency || 'CAD'} maxLength={3} onChange={(e) => setForm((f) => ({ ...f, currency: e.target.value.toUpperCase() }))} />
       <input placeholder="MEMO" value={form.memo || ''} onChange={(e) => setForm((f) => ({ ...f, memo: e.target.value }))} />
       <div className="form-actions">
-        <button type="button" className="btn btn-primary" onClick={onSave} disabled={disabled}><Save size={14} /> Save</button>
-        <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={disabled}><X size={14} /> Cancel</button>
+        <button type="button" className="btn btn-sm btn-primary" onClick={onSave} disabled={disabled}><Save size={13} /> Save</button>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={onCancel} disabled={disabled}><X size={13} /> Cancel</button>
       </div>
     </div>
   );
@@ -744,14 +1360,14 @@ function SplitForm({ transaction, categories, onCancel, onSave, disabled }) {
             {categories.map((category) => <option key={category.id} value={category.name}>{category.name}</option>)}
           </select>
           <input type="number" step="0.01" value={allocation.amount} onChange={(event) => setAllocations((items) => items.map((item, i) => i === index ? { ...item, amount: event.target.value } : item))} aria-label={`Split amount ${index + 1}`} />
-          {allocations.length > 2 && <button type="button" className="icon-btn" onClick={() => setAllocations((items) => items.filter((_, i) => i !== index))} aria-label="Remove split allocation"><X size={14} /></button>}
+          {allocations.length > 2 && <button type="button" className="icon-btn" onClick={() => setAllocations((items) => items.filter((_, i) => i !== index))} aria-label="Remove split allocation"><X size={13} /></button>}
         </div>
       ))}
-      <div className={`num ${valid ? 'pos' : 'neg'}`} style={{ fontSize: 11 }}>Allocated {total.toFixed(2)} / {expected.toFixed(2)}</div>
+      <div className={cn('num', valid ? 'pos' : 'neg')} style={{ fontSize: 11 }}>Allocated {total.toFixed(2)} / {expected.toFixed(2)}</div>
       <div className="form-actions mt-3">
-        <button type="button" className="btn btn-ghost" onClick={() => setAllocations((items) => [...items, { category: 'Other', amount: '0' }])} disabled={disabled}>+ Allocation</button>
-        <button type="button" className="btn btn-primary" onClick={() => onSave(allocations.map((allocation) => ({ ...allocation, amount: parseFloat(allocation.amount) })))} disabled={disabled || !valid}><Save size={14} /> Split</button>
-        <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={disabled}>Cancel</button>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAllocations((items) => [...items, { category: 'Other', amount: '0' }])} disabled={disabled}>+ Allocation</button>
+        <button type="button" className="btn btn-sm btn-primary" onClick={() => onSave(allocations.map((allocation) => ({ ...allocation, amount: parseFloat(allocation.amount) })))} disabled={disabled || !valid}><Save size={13} /> Split</button>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={onCancel} disabled={disabled}>Cancel</button>
       </div>
     </div>
   );
