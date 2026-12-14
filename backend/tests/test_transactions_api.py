@@ -204,3 +204,57 @@ def test_background_recategorize_reports_progress(client, db, monkeypatch):
     assert body["status"] == "complete"
     assert body["processed"] == 1
     assert body["total"] == 1
+
+
+def test_recategorize_preserves_provider_and_manual_categories(client, db, monkeypatch):
+    from backend.config import settings
+    from backend.db.models import CategoryRule
+
+    monkeypatch.setattr(settings, "PASSWORD", "")
+    account = _manual_account(db)
+    db.add_all([
+        Transaction(
+            date=date(2026, 4, 28),
+            amount=-24.0,
+            merchant="Cluny Bistro",
+            category="Dining",
+            category_reason="provider_category",
+            account_id=account.id,
+            source=DataSource.WEALTHSIMPLE,
+            currency="CAD",
+            hash=Transaction.compute_hash(date(2026, 4, 28), -24.0, "Cluny Bistro", account.id),
+        ),
+        Transaction(
+            date=date(2026, 4, 29),
+            amount=-50.0,
+            merchant="Custom Shop",
+            category="Health",
+            category_reason="manual",
+            account_id=account.id,
+            source=DataSource.MANUAL,
+            currency="CAD",
+            hash=Transaction.compute_hash(date(2026, 4, 29), -50.0, "Custom Shop", account.id),
+        ),
+        Transaction(
+            date=date(2026, 4, 30),
+            amount=-100.0,
+            merchant="AMEX BILL PYMT",
+            category="Other",
+            category_reason="default",
+            account_id=account.id,
+            source=DataSource.WEALTHSIMPLE,
+            currency="CAD",
+            hash=Transaction.compute_hash(date(2026, 4, 30), -100.0, "AMEX BILL PYMT", account.id),
+        ),
+    ])
+    db.add(CategoryRule(pattern="AMEX BILL PYMT", category="Transfer", priority=10))
+    db.commit()
+
+    res = client.post("/api/transactions/recategorize")
+    assert res.status_code == 200
+    assert res.json()["updated"] == 1
+
+    by_merchant = {tx.merchant: tx for tx in db.query(Transaction).all()}
+    assert by_merchant["Cluny Bistro"].category == "Dining"
+    assert by_merchant["Custom Shop"].category == "Health"
+    assert by_merchant["AMEX BILL PYMT"].category == "Transfer"

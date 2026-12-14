@@ -924,9 +924,18 @@ def _run_recategorize(db: Session, job_id: str | None = None):
                 "_id": tx.id,
                 "merchant": (tx.normalized_merchant or tx.merchant or ""),
                 "category": tx.category,
+                "category_hint": tx.category if tx.category_reason == "provider_category" else None,
             }
             for tx in chunk
+            if tx.category_reason != "manual" or (tx.category or "Other") == "Other"
         ]
+        if not payload:
+            if job_id:
+                RECATEGORIZE_JOBS[job_id].update({
+                    "processed": min(start + len(chunk), total),
+                    "updated": updated,
+                })
+            continue
         categorize_transactions(payload, db, ai_categorize_fn=ai_fn)
         by_id = {tx.id: tx for tx in chunk}
         for row in payload:
