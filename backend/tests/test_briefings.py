@@ -1,4 +1,5 @@
 """Tests for scheduled transaction briefing endpoints."""
+import json
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -169,3 +170,127 @@ def test_chat_briefing_uses_user_safe_endpoint(client, db, monkeypatch):
     payload = response.json()
     assert payload["summary"] == "Weekly status from chat briefing."
     assert payload["context"]["period"] == "weekly"
+
+
+SENTINEL_MERCHANT = "qxw-sentinel-merchant-9"
+
+
+def _add_sentinel_recurring(db, account_id):
+    # Weekly -12.00 charges ending in the briefing week: 7-day cadence, zero
+    # variance, so the sentinel appears in recurring_activity seen/due lists
+    # as well as top_merchants and largest_transactions for the week.
+    for index, tx_date in enumerate([
+        date(2026, 4, 4), date(2026, 4, 11), date(2026, 4, 18), date(2026, 4, 25),
+    ]):
+        _add_tx(db, tx_date, -12.00, SENTINEL_MERCHANT, "Subscriptions", account_id, sequence=100 + index)
+    _add_tx(db, date(2026, 4, 25), -5.00, "control-cafe", "Dining", account_id, sequence=200)
+
+
+def _sentinel_forms_lower():
+    # _add_tx stores merchant.title() as normalized_merchant; check every form.
+    return {SENTINEL_MERCHANT.lower(), SENTINEL_MERCHANT.title().lower()}
+
+
+@pytest.mark.parametrize("include_transactions", [True, False])
+def test_briefing_redacts_sentinel_merchant_everywhere(client, db, monkeypatch, include_transactions):
+    account = _add_account(db)
+    _add_sentinel_recurring(db, account.id)
+    db.commit()
+
+    captured = []
+
+    async def fake_chat_completion(messages, tools=None, temperature=0.3):
+        captured.append(messages)
+        return {"content": "Weekly status: spent CAD 17.00.", "tool_calls": None}
+
+    monkeypatch.setattr("backend.ai.briefings.provider.chat_completion", fake_chat_completion)
+
+    response = client.post(
+        "/api/briefings/transactions",
+        headers={"X-Loonatic-Automation-Token": "test-token"},
+        json={
+            "period": "weekly",
+            "mode": "generate",
+            "end_date": "2026-04-25",
+            "include_transactions": include_transactions,
+            "redact_merchants": True,
+        },
+    )
+
+    assert response.status_code == 200
+    serialized_response = response.text.lower()
+    serialized_provider = json.dumps(captured).lower()
+    for form in _sentinel_forms_lower():
+        assert form not in serialized_response
+        assert form not in serialized_provider
+    assert "sentinel" not in serialized_response
+    assert "sentinel" not in serialized_provider
+
+    context = response.json()["context"]
+    assert context["privacy"]["merchants_redacted"] is True
+    # Grouping/ranking happened on real merchants before masking.
+    assert [row["amount"] for row in context["top_merchants"]] == [12.00, 5.00]
+    assert all(row["name"] == "REDACTED" for row in context["top_merchants"])
+    assert context["largest_transactions"][0]["merchant"] == "REDACTED"
+    assert context["largest_transactions"][0]["amount"] == -12.00
+    recurring = context["recurring_activity"]
+    assert recurring["seen_this_period"]
+    assert recurring["due_next_7_days"]
+    assert all(row["merchant"] == "REDACTED" for row in recurring["seen_this_period"])
+    assert all(row["merchant"] == "REDACTED" for row in recurring["due_next_7_days"])
+    if include_transactions:
+        assert context["transactions"]
+        assert all(row["merchant"] == "REDACTED" for row in context["transactions"])
+    else:
+        assert "transactions" not in context
+    assert captured
+    assert "REDACTED" in json.dumps(captured)
+
+
+@pytest.mark.parametrize("include_transactions", [True, False])
+def test_briefing_without_redaction_includes_sentinel_merchant(client, db, monkeypatch, include_transactions):
+    account = _add_account(db)
+    _add_sentinel_recurring(db, account.id)
+    db.commit()
+
+    captured = []
+
+    async def fake_chat_completion(messages, tools=None, temperature=0.3):
+        captured.append(messages)
+        return {"content": "Weekly status: spent CAD 17.00.", "tool_calls": None}
+
+    monkeypatch.setattr("backend.ai.briefings.provider.chat_completion", fake_chat_completion)
+
+    response = client.post(
+        "/api/briefings/transactions",
+        headers={"X-Loonatic-Automation-Token": "test-token"},
+        json={
+            "period": "weekly",
+            "mode": "generate",
+            "end_date": "2026-04-25",
+            "include_transactions": include_transactions,
+            "redact_merchants": False,
+        },
+    )
+
+    assert response.status_code == 200
+    serialized_response = response.text.lower()
+    serialized_provider = json.dumps(captured).lower()
+    for form in _sentinel_forms_lower():
+        assert form in serialized_response
+        assert form in serialized_provider
+
+    context = response.json()["context"]
+    assert context["privacy"]["merchants_redacted"] is False
+    assert context["top_merchants"][0]["name"].lower() == SENTINEL_MERCHANT.lower()
+    assert context["largest_transactions"][0]["merchant"].lower() == SENTINEL_MERCHANT.lower()
+    recurring_merchants = {
+        row["merchant"].lower()
+        for key in ("seen_this_period", "due_next_7_days")
+        for row in context["recurring_activity"][key]
+    }
+    assert SENTINEL_MERCHANT.lower() in recurring_merchants
+    if include_transactions:
+        assert SENTINEL_MERCHANT.lower() in {
+            row["merchant"].lower() for row in context["transactions"]
+        }
