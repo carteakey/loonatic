@@ -43,6 +43,7 @@ class TransactionUpdate(BaseModel):
     pending: bool | None = None
     normalized_merchant: str | None = None
     save_rule: bool = False
+    apply_to_merchant: bool = False
 
 
 class TransactionCreate(BaseModel):
@@ -442,7 +443,9 @@ def update_transaction(tx_id: int, update: TransactionUpdate, db: Session = Depe
     if update.category is not None:
         tx.category = update.category
         tx.category_reason = "manual"
-        if update.save_rule and tx.merchant:
+        # A merchant rule is written only on explicit opt-in; split allocations
+        # never create one because their category is allocation-specific.
+        if (update.save_rule or update.apply_to_merchant) and tx.merchant and not tx.parent_transaction_id:
             # Upsert rule
             rule = db.query(CategoryRule).filter(CategoryRule.pattern == tx.merchant).first()
             if rule:
@@ -534,6 +537,8 @@ def split_transaction(
         raise HTTPException(status_code=400, detail="Only manual transactions can be split")
     if tx.split_parent:
         raise HTTPException(status_code=400, detail="Transaction is already split")
+    if tx.parent_transaction_id:
+        raise HTTPException(status_code=400, detail="Split transactions cannot be split again; unsplit the group first")
     if any(not allocation.category.strip() for allocation in req.allocations):
         raise HTTPException(status_code=422, detail="Every split allocation needs a category")
     expected = round(tx.amount, 2)
@@ -583,10 +588,19 @@ def split_transaction(
 
 @router.post("/{tx_id}/unsplit")
 def unsplit_transaction(tx_id: int, db: Session = Depends(get_db)):
-    """Restore a split parent and remove its allocations as one atomic undo."""
-    parent = db.query(Transaction).filter(Transaction.id == tx_id).first()
-    if not parent:
+    """Restore a split parent and remove its allocations as one atomic undo.
+
+    Accepts either the parent ID or any allocation's ID (resolved via
+    ``parent_transaction_id``) so a child row can unsplit its group.
+    """
+    tx = db.query(Transaction).filter(Transaction.id == tx_id).first()
+    if not tx:
         raise HTTPException(status_code=404, detail="Transaction not found")
+    parent = tx
+    if tx.parent_transaction_id:
+        parent = db.query(Transaction).filter(Transaction.id == tx.parent_transaction_id).first()
+        if not parent:
+            raise HTTPException(status_code=404, detail="Split parent not found")
     if parent.source != DataSource.MANUAL:
         raise HTTPException(status_code=400, detail="Only manual transactions can be unsplit")
     if not parent.split_parent:
