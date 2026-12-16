@@ -3,8 +3,11 @@ import pytest
 from backend.ingestion.transfer_detector import detect_internal_transfers
 
 
-def _tx(amount, date_str, account_id=None, category="Other"):
-    return {"amount": amount, "date": date_str, "account_id": account_id, "category": category}
+def _tx(amount, date_str, account_id=None, category="Other", transfer_pair_id=None):
+    tx = {"amount": amount, "date": date_str, "account_id": account_id, "category": category}
+    if transfer_pair_id:
+        tx["transfer_pair_id"] = transfer_pair_id
+    return tx
 
 
 def test_basic_pair_same_batch():
@@ -74,3 +77,59 @@ def test_already_transfer_skipped():
     ]
     marked = detect_internal_transfers(txs)
     assert marked == 0  # first is already Transfer, second has no valid counterpart
+
+
+def test_new_pair_shares_transfer_pair_id():
+    txs = [
+        _tx(-500.00, "2025-01-15", account_id=1),
+        _tx(500.00, "2025-01-15", account_id=2),
+    ]
+    assert detect_internal_transfers(txs) == 2
+    assert txs[0]["transfer_pair_id"]
+    assert txs[0]["transfer_pair_id"] == txs[1]["transfer_pair_id"]
+
+
+def test_one_debit_two_credits_only_one_paired():
+    txs = [
+        _tx(-500.00, "2025-01-15", account_id=1),
+        _tx(500.00, "2025-01-15", account_id=2),
+        _tx(500.00, "2025-01-15", account_id=3),
+    ]
+    marked = detect_internal_transfers(txs)
+
+    assert marked == 2
+    paired_credits = [t for t in txs if t["category"] == "Transfer"]
+    assert len(paired_credits) == 2  # the debit and exactly one credit
+    assert all(t.get("transfer_pair_id") == txs[0]["transfer_pair_id"] for t in paired_credits)
+    unpaired = [t for t in txs if t["category"] != "Transfer"]
+    assert len(unpaired) == 1
+    assert not unpaired[0].get("transfer_pair_id")
+
+
+def test_existing_transaction_consumed_once():
+    """One historical debit must not pair with two new credits."""
+    new_txs = [
+        _tx(750.00, "2025-05-02", account_id=2),
+        _tx(750.00, "2025-05-02", account_id=3),
+    ]
+    existing = [_tx(-750.00, "2025-05-01", account_id=1, category="Other")]
+    existing[0]["id"] = 42
+    matched_existing: list[dict] = []
+    marked = detect_internal_transfers(
+        new_txs, existing_txs=existing, matched_existing=matched_existing
+    )
+
+    assert marked == 1
+    assert new_txs[0]["category"] == "Transfer"
+    assert new_txs[0]["transfer_pair_id"]
+    assert new_txs[1]["category"] == "Other"
+    assert not new_txs[1].get("transfer_pair_id")
+    # existing_txs are read-only inputs and must not be mutated; the matched
+    # update is reported explicitly for the caller to apply atomically.
+    assert existing[0]["category"] == "Other"
+    assert not existing[0].get("transfer_pair_id")
+    assert matched_existing == [{
+        "id": 42,
+        "category": "Transfer",
+        "transfer_pair_id": new_txs[0]["transfer_pair_id"],
+    }]

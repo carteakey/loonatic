@@ -9,7 +9,7 @@ from sqlalchemy.engine import Engine
 
 
 LEGACY_REVISION = "0001_initial"
-HEAD_REVISION = "0003_ledger_safety"
+HEAD_REVISION = "0004_provider_and_transfer_links"
 LEGACY_TABLES = frozenset(
     {
         "accounts",
