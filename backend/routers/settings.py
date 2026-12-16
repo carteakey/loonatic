@@ -1,13 +1,17 @@
 """Settings API router — AI config, categories, rules, contribution room."""
+from contextlib import closing
 from datetime import datetime, time, timedelta
 from pathlib import Path
 import sqlite3
+import os
 import re
+import tempfile
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, field_validator
 from backend.config import settings as app_settings
@@ -18,9 +22,55 @@ from backend.security import encrypt_value
 router = APIRouter()
 
 
+def _remove_backup_file(path: str) -> None:
+    """Remove a temporary backup snapshot and any SQLite sidecar files."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        try:
+            Path(f"{path}{suffix}").unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _validated_backup_snapshot(db_path: Path) -> str:
+    """Copy the live database to a validated temporary snapshot via the backup API.
+
+    ``Connection.backup()`` produces a transactionally consistent copy even
+    when the source uses WAL and committed rows have not been checkpointed
+    into the main file yet, unlike copying the main file directly. The
+    snapshot itself (not the live file) is checked before it is served.
+    The caller owns the returned path and must remove it afterwards; on any
+    failure the temporary file is removed here and the error re-raised.
+    """
+    fd, temp_name = tempfile.mkstemp(prefix="loonatic-backup-", suffix=".db")
+    os.close(fd)
+    try:
+        source_uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        with (
+            closing(sqlite3.connect(source_uri, uri=True, timeout=5)) as source,
+            closing(sqlite3.connect(temp_name, timeout=5)) as snapshot,
+        ):
+            source.backup(snapshot)
+
+        if Path(temp_name).stat().st_size <= 0:
+            raise sqlite3.DatabaseError("backup snapshot is empty")
+
+        snapshot_uri = f"{Path(temp_name).resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(snapshot_uri, uri=True, timeout=5)) as check:
+            quick_result = check.execute("PRAGMA quick_check").fetchone()
+            if not quick_result or quick_result[0] != "ok":
+                raise sqlite3.DatabaseError("quick_check failed")
+            integrity_rows = check.execute("PRAGMA integrity_check").fetchall()
+            if integrity_rows != [("ok",)]:
+                raise sqlite3.DatabaseError("integrity_check failed")
+        return temp_name
+    except BaseException:
+        _remove_backup_file(temp_name)
+        raise
+
+
 @router.get("/export")
 def export_database():
-    """Download the SQLite DB file as a backup."""
+    """Download a consistent SQLite snapshot as a backup."""
     db_path = Path(app_settings.DB_PATH)
     try:
         stat = db_path.stat()
@@ -31,26 +81,31 @@ def export_database():
     if not db_path.is_file() or stat.st_size <= 0:
         raise HTTPException(status_code=503, detail="Database backup is unavailable; database file is empty")
 
-    # Validate read access and basic SQLite integrity before handing the file to
-    # Starlette. This turns missing/locked/corrupt-file failures into a safe API
-    # response instead of a partial download or server traceback.
+    # Snapshot through the backup API and validate the snapshot before
+    # handing it to Starlette. This turns missing/locked/corrupt-file
+    # failures into a safe API response instead of a partial download or
+    # server traceback, and ensures WAL-committed rows are included.
+    # Cleanup decision: the temp file is removed by a BackgroundTask that
+    # Starlette runs after the FileResponse has been sent; error paths
+    # before that point clean up inside _validated_backup_snapshot.
     try:
-        uri = f"file:{db_path.resolve()}?mode=ro"
-        with sqlite3.connect(uri, uri=True, timeout=0.2) as connection:
-            result = connection.execute("PRAGMA quick_check").fetchone()
-            if not result or result[0] != "ok":
-                raise sqlite3.DatabaseError("quick_check failed")
+        snapshot_path = _validated_backup_snapshot(db_path)
     except sqlite3.Error:
         raise HTTPException(status_code=503, detail="Database backup is unavailable; close active locks and retry")
     except OSError:
         raise HTTPException(status_code=503, detail="Database backup is unavailable; check file permissions")
 
     filename = f"loonatic-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
-    return FileResponse(
-        path=str(db_path),
-        filename=filename,
-        media_type="application/octet-stream",
-    )
+    try:
+        return FileResponse(
+            path=snapshot_path,
+            filename=filename,
+            media_type="application/octet-stream",
+            background=BackgroundTask(_remove_backup_file, snapshot_path),
+        )
+    except BaseException:
+        _remove_backup_file(snapshot_path)
+        raise
 
 
 def _get_flag(db: Session, key: str, default: bool = False) -> bool:
