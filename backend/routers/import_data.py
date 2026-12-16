@@ -206,11 +206,186 @@ def _resolve_wealthsimple_account(
     return account
 
 
-@router.post("/wealthsimple")
-async def import_wealthsimple(
+def _wealthsimple_external_id(
+    account_id_hint: str = "",
+    account_name_hint: str = "",
+    account_type_hint: str = "",
+) -> str | None:
+    """External account id for a Wealthsimple row hint set, or None if hint-less."""
+    acct_id_hint = (account_id_hint or "").strip()
+    acct_name_hint = (account_name_hint or "").strip()
+    acct_type_hint = (account_type_hint or "").strip()
+    if not (acct_id_hint or acct_name_hint or acct_type_hint):
+        return None
+    key = acct_id_hint or f"{acct_type_hint}:{acct_name_hint}".lower()
+    return f"ws:{key}"
+
+
+def _holding_date(h: dict) -> date:
+    return date.fromisoformat(h["as_of_date"]) if h.get("as_of_date") else date.today()
+
+
+def _holdings_snapshot_plan(db: Session, holdings: list[dict]) -> dict:
+    """Read-only replacement plan for a holdings file: per-account removals
+    for the confirmed (account, date) pairs in the file, plus same-date
+    holdings of other accounts that the default scope preserves."""
+    snapshot_dates = sorted({_holding_date(h) for h in holdings})
+
+    groups: dict[str, dict] = {}
+    for h in holdings:
+        external_id = _wealthsimple_external_id(
+            h.get("account_id_hint", ""),
+            h.get("account_name_hint", ""),
+            h.get("account_type_hint", ""),
+        )
+        key = external_id or ""
+        group = groups.setdefault(key, {
+            "account_id_hint": (h.get("account_id_hint", "") or "").strip(),
+            "account_name_hint": (h.get("account_name_hint", "") or "").strip(),
+            "account_type_hint": (h.get("account_type_hint", "") or "").strip(),
+            "existing_account_id": None,
+            "existing_account_name": None,
+            "positions": 0,
+            "dates": set(),
+        })
+        group["positions"] += 1
+        group["dates"].add(_holding_date(h))
+
+    file_has_unassigned = False
+    for group in groups.values():
+        if not group["account_id_hint"] and not group["account_name_hint"] and not group["account_type_hint"]:
+            file_has_unassigned = True
+            continue
+        external_id = _wealthsimple_external_id(
+            group["account_id_hint"], group["account_name_hint"], group["account_type_hint"]
+        )
+        existing = (
+            db.query(Account).filter(Account.external_id == external_id).first()
+            if external_id else None
+        )
+        if existing:
+            group["existing_account_id"] = existing.id
+            group["existing_account_name"] = existing.name
+
+    accounts = []
+    removals_total = 0
+    pairs: set[tuple[int | None, date]] = set()
+    for group in groups.values():
+        removes = 0
+        for snap_date in group["dates"]:
+            acct_id = group["existing_account_id"]
+            if acct_id is not None:
+                pairs.add((acct_id, snap_date))
+                removes += db.query(Holding).filter(
+                    Holding.source == DataSource.WEALTHSIMPLE,
+                    Holding.account_id == acct_id,
+                    Holding.as_of_date == snap_date,
+                ).count()
+            elif file_has_unassigned and group["existing_account_id"] is None and not (
+                group["account_id_hint"] or group["account_name_hint"] or group["account_type_hint"]
+            ):
+                pairs.add((None, snap_date))
+                removes += db.query(Holding).filter(
+                    Holding.source == DataSource.WEALTHSIMPLE,
+                    Holding.account_id.is_(None),
+                    Holding.as_of_date == snap_date,
+                ).count()
+        group["removes_existing"] = removes
+        removals_total += removes
+        entry = {k: v for k, v in group.items() if k != "dates"}
+        entry["dates"] = sorted(d.isoformat() for d in group["dates"])
+        accounts.append(entry)
+
+    preserved = []
+    if snapshot_dates:
+        existing_rows = (
+            db.query(Holding)
+            .filter(
+                Holding.source == DataSource.WEALTHSIMPLE,
+                Holding.as_of_date.in_(snapshot_dates),
+            )
+            .all()
+        )
+        acct_ids = {h.account_id for h in existing_rows if h.account_id}
+        accts_by_id = {
+            a.id: a for a in db.query(Account).filter(Account.id.in_(acct_ids)).all()
+        } if acct_ids else {}
+        preserved_map: dict[tuple[int | None, date], dict] = {}
+        for row in existing_rows:
+            if (row.account_id, row.as_of_date) in pairs:
+                continue
+            bucket = preserved_map.setdefault((row.account_id, row.as_of_date), {
+                "account_id": row.account_id,
+                "account_name": accts_by_id[row.account_id].name if row.account_id in accts_by_id else None,
+                "date": row.as_of_date.isoformat() if row.as_of_date else None,
+                "positions": 0,
+            })
+            bucket["positions"] += 1
+        preserved = sorted(preserved_map.values(), key=lambda b: (b["date"] or "", b["account_id"] or 0))
+
+    warnings = []
+    if preserved:
+        preserved_count = sum(b["positions"] for b in preserved)
+        warnings.append(
+            f"{preserved_count} existing holding(s) on these dates belong to accounts not in this file "
+            "and will be preserved under the default scope."
+        )
+
+    return {
+        "snapshot_dates": [d.isoformat() for d in snapshot_dates],
+        "accounts": accounts,
+        "removals_total": removals_total,
+        "preserved": preserved,
+        "warnings": warnings,
+    }
+
+
+@router.post("/wealthsimple/preview")
+async def preview_wealthsimple(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
+    """Parse a Wealthsimple export without writing anything.
+
+    For holdings files, returns the snapshot dates, per-account position and
+    removal counts for the default confirmed-pair scope, and same-date
+    holdings of other accounts that scope preserves.
+    """
+    content = await file.read()
+    csv_text = content.decode("utf-8-sig")
+
+    reader = csv.reader(io.StringIO(csv_text))
+    try:
+        header_row = next(reader)
+    except StopIteration:
+        raise HTTPException(status_code=400, detail="Empty CSV")
+
+    rows = list(reader)
+    ws_type = detect_wealthsimple_type(header_row)
+
+    if ws_type == "holdings":
+        holdings = parse_holdings(header_row, rows)
+        return {"type": "holdings", "writes_database": False, **_holdings_snapshot_plan(db, holdings)}
+    elif ws_type == "activity":
+        activity = parse_activity(header_row, rows)
+        return {
+            "type": "activity",
+            "writes_database": False,
+            "parsed_rows": len(activity),
+            "warnings": ["Activity imports are deduplicated; nothing is replaced."],
+        }
+    raise HTTPException(status_code=400, detail="Could not detect Wealthsimple export type")
+
+
+@router.post("/wealthsimple")
+async def import_wealthsimple(
+    file: UploadFile = File(...),
+    replace_scope: str = Form("confirmed_pairs"),
+    db: Session = Depends(get_db),
+):
+    if replace_scope not in {"confirmed_pairs", "whole_portfolio"}:
+        raise HTTPException(status_code=400, detail=f"Invalid replace_scope: {replace_scope}")
+
     content = await file.read()
     csv_text = content.decode("utf-8-sig")
 
@@ -227,28 +402,46 @@ async def import_wealthsimple(
     if ws_type == "holdings":
         holdings = parse_holdings(header_row, rows)
 
-        # Each export is a dated snapshot. Re-importing a date replaces that
-        # snapshot; older snapshots are kept so holdings history survives.
-        snapshot_dates = {
-            date.fromisoformat(h["as_of_date"]) if h.get("as_of_date") else date.today()
-            for h in holdings
-        }
-        if snapshot_dates:
-            db.query(Holding).filter(
-                Holding.source == DataSource.WEALTHSIMPLE,
-                Holding.as_of_date.in_(snapshot_dates),
-            ).delete(synchronize_session=False)
-
+        # Each export is a dated snapshot. By default only the confirmed
+        # (account, date) pairs present in the file are replaced, so a
+        # one-account file cannot delete another account's same-date holdings.
+        # Whole-portfolio replacement requires explicit replace_scope.
+        snapshot_dates = {_holding_date(h) for h in holdings}
+        resolved_accounts: list[Account | None] = []
         for h in holdings:
-            as_of = h.get("as_of_date")
-            acct = _resolve_wealthsimple_account(
+            resolved_accounts.append(_resolve_wealthsimple_account(
                 db,
                 account_cache,
                 account_id_hint=h.get("account_id_hint", ""),
                 account_name_hint=h.get("account_name_hint", ""),
                 account_type_hint=h.get("account_type_hint", ""),
                 currency="CAD",
-            )
+            ))
+
+        removed = 0
+        if snapshot_dates and replace_scope == "whole_portfolio":
+            removed = db.query(Holding).filter(
+                Holding.source == DataSource.WEALTHSIMPLE,
+                Holding.as_of_date.in_(snapshot_dates),
+            ).delete(synchronize_session=False)
+        elif snapshot_dates:
+            pairs = {
+                (acct.id if acct else None, _holding_date(h))
+                for h, acct in zip(holdings, resolved_accounts)
+            }
+            for acct_id, snap_date in pairs:
+                q = db.query(Holding).filter(
+                    Holding.source == DataSource.WEALTHSIMPLE,
+                    Holding.as_of_date == snap_date,
+                )
+                if acct_id is None:
+                    q = q.filter(Holding.account_id.is_(None))
+                else:
+                    q = q.filter(Holding.account_id == acct_id)
+                removed += q.delete(synchronize_session=False)
+
+        for h, acct in zip(holdings, resolved_accounts):
+            as_of = h.get("as_of_date")
             db.add(Holding(
                 asset_name=h["asset_name"],
                 ticker=h.get("ticker"),
@@ -265,6 +458,9 @@ async def import_wealthsimple(
         return {
             "type": "holdings",
             "imported": len(holdings),
+            "removed": removed,
+            "replace_scope": replace_scope,
+            "snapshot_dates": sorted(d.isoformat() for d in snapshot_dates),
             "accounts_linked": len(account_cache),
         }
 
