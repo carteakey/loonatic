@@ -258,3 +258,76 @@ def test_recategorize_preserves_provider_and_manual_categories(client, db, monke
     assert by_merchant["Cluny Bistro"].category == "Dining"
     assert by_merchant["Custom Shop"].category == "Health"
     assert by_merchant["AMEX BILL PYMT"].category == "Transfer"
+
+
+def test_one_level_split_invariant_and_merchant_rule_isolation(client, db, monkeypatch):
+    from backend.config import settings
+    from backend.db.models import CategoryRule
+
+    monkeypatch.setattr(settings, "PASSWORD", "")
+    account = _manual_account(db)
+
+    created = client.post("/api/transactions", json={
+        "date": "2026-04-28",
+        "amount": -100,
+        "merchant": "Split Shop",
+        "account_id": account.id,
+        "category": "Other",
+    })
+    assert created.status_code == 200
+    parent_id = created.json()["transaction"]["id"]
+
+    def debit_total():
+        listed = client.get("/api/transactions?days=3650")
+        assert listed.status_code == 200
+        return listed.json()["summary"]["debit_total"]
+
+    assert debit_total() == 100
+
+    split = client.post(
+        f"/api/transactions/{parent_id}/split",
+        json={"allocations": [{"category": "Groceries", "amount": -60}, {"category": "Dining", "amount": -40}]},
+    )
+    assert split.status_code == 200
+    children = split.json()["transactions"]
+    assert len(children) == 2
+    assert round(sum(abs(child["amount"]) for child in children), 2) == 100
+    assert all(child["parent_transaction_id"] == parent_id for child in children)
+    assert debit_total() == 100
+
+    nested = client.post(
+        f"/api/transactions/{children[0]['id']}/split",
+        json={"allocations": [{"category": "Groceries", "amount": -30}, {"category": "Dining", "amount": -30}]},
+    )
+    assert 400 <= nested.status_code < 500
+    assert nested.status_code == 400
+    assert debit_total() == 100
+
+    edited_child = client.patch(f"/api/transactions/{children[0]['id']}", json={"category": "Health"})
+    assert edited_child.status_code == 200
+    assert db.get(Transaction, children[0]["id"]).category == "Health"
+    assert db.query(CategoryRule).filter(CategoryRule.pattern == "Split Shop").count() == 0
+    assert debit_total() == 100
+
+    # Unsplit is reachable from any child row via the parent ID.
+    unsplit = client.post(f"/api/transactions/{children[1]['id']}/unsplit")
+    assert unsplit.status_code == 200
+    assert unsplit.json()["id"] == parent_id
+    assert unsplit.json()["deleted_allocations"] == 2
+    assert debit_total() == 100
+
+    # Single-row category edits do not write a merchant rule by default.
+    row_only = client.patch(f"/api/transactions/{parent_id}", json={"category": "Groceries"})
+    assert row_only.status_code == 200
+    assert db.query(CategoryRule).filter(CategoryRule.pattern == "Split Shop").count() == 0
+
+    # Explicit opt-in writes the merchant rule for future imports.
+    explicit = client.patch(
+        f"/api/transactions/{parent_id}",
+        json={"category": "Dining", "apply_to_merchant": True},
+    )
+    assert explicit.status_code == 200
+    rules = db.query(CategoryRule).filter(CategoryRule.pattern == "Split Shop").all()
+    assert len(rules) == 1
+    assert rules[0].category == "Dining"
+    assert debit_total() == 100
