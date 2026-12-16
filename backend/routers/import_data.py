@@ -103,6 +103,8 @@ async def import_csv(
             sequence=tx.get("sequence", 0),
             description=tx.get("description"),
             memo=tx.get("memo"),
+            provider_tx_id=tx.get("provider_tx_id"),
+            transfer_pair_id=tx.get("transfer_pair_id"),
             category_reason=tx.get("category_reason") or "import",
         ))
 
@@ -288,16 +290,34 @@ async def import_wealthsimple(
         # Match internal transfers across accounts (e.g. Chequing -> Credit Card payment)
         existing_budget_txs = [
             {
+                "id": t.id,
                 "amount": t.amount,
                 "date": t.date.isoformat(),
                 "account_id": t.account_id,
                 "category": t.category,
+                "transfer_pair_id": getattr(t, "transfer_pair_id", None),
             }
             for t in db.query(Transaction)
             .filter(Transaction.category != "Transfer")
             .all()
         ]
-        transfers_marked = detect_internal_transfers(new_txs, existing_txs=existing_budget_txs)
+        matched_existing: list[dict] = []
+        transfers_marked = detect_internal_transfers(
+            new_txs, existing_txs=existing_budget_txs, matched_existing=matched_existing
+        )
+        # Apply matched existing legs in the same transaction as the inserts below.
+        if matched_existing:
+            matched_ids = [m["id"] for m in matched_existing if m.get("id") is not None]
+            if matched_ids:
+                by_id = {
+                    t.id: t
+                    for t in db.query(Transaction).filter(Transaction.id.in_(matched_ids)).all()
+                }
+                for matched in matched_existing:
+                    existing_row = by_id.get(matched.get("id"))
+                    if existing_row is not None:
+                        existing_row.category = matched["category"]
+                        existing_row.transfer_pair_id = matched["transfer_pair_id"]
 
         for tx in new_txs:
             db.add(Transaction(
@@ -313,6 +333,8 @@ async def import_wealthsimple(
                 description=tx.get("description"),
                 memo=tx.get("memo"),
                 pending=bool(tx.get("pending", False)),
+                provider_tx_id=tx.get("provider_tx_id"),
+                transfer_pair_id=tx.get("transfer_pair_id"),
                 category_reason=tx.get("category_reason") or "import",
             ))
 
@@ -452,16 +474,34 @@ async def simplefin_sync(db: Session = Depends(get_db)):
     lookback = date.today() - timedelta(days=5)
     recent_committed = [
         {
+            "id": t.id,
             "amount": t.amount,
             "date": t.date.isoformat(),
             "account_id": t.account_id,
             "category": t.category,
+            "transfer_pair_id": getattr(t, "transfer_pair_id", None),
         }
         for t in db.query(Transaction)
         .filter(Transaction.date >= lookback, Transaction.category != "Transfer")
         .all()
     ]
-    transfers_marked = detect_internal_transfers(new_txs, existing_txs=recent_committed)
+    matched_existing: list[dict] = []
+    transfers_marked = detect_internal_transfers(
+        new_txs, existing_txs=recent_committed, matched_existing=matched_existing
+    )
+    # Apply matched existing legs in the same transaction as the inserts below.
+    if matched_existing:
+        matched_ids = [m["id"] for m in matched_existing if m.get("id") is not None]
+        if matched_ids:
+            by_id = {
+                t.id: t
+                for t in db.query(Transaction).filter(Transaction.id.in_(matched_ids)).all()
+            }
+            for matched in matched_existing:
+                existing_row = by_id.get(matched.get("id"))
+                if existing_row is not None:
+                    existing_row.category = matched["category"]
+                    existing_row.transfer_pair_id = matched["transfer_pair_id"]
 
     for tx in new_txs:
         db.add(Transaction(
@@ -477,6 +517,8 @@ async def simplefin_sync(db: Session = Depends(get_db)):
             description=tx.get("description"),
             memo=tx.get("memo"),
             pending=tx.get("pending", False),
+            provider_tx_id=tx.get("provider_tx_id"),
+            transfer_pair_id=tx.get("transfer_pair_id"),
         ))
 
     db.commit()

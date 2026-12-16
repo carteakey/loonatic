@@ -113,10 +113,23 @@ def test_existing_transaction_consumed_once():
         _tx(750.00, "2025-05-02", account_id=3),
     ]
     existing = [_tx(-750.00, "2025-05-01", account_id=1, category="Other")]
-    marked = detect_internal_transfers(new_txs, existing_txs=existing)
+    existing[0]["id"] = 42
+    matched_existing: list[dict] = []
+    marked = detect_internal_transfers(
+        new_txs, existing_txs=existing, matched_existing=matched_existing
+    )
 
     assert marked == 1
     assert new_txs[0]["category"] == "Transfer"
-    assert new_txs[0]["transfer_pair_id"] == existing[0]["transfer_pair_id"]
+    assert new_txs[0]["transfer_pair_id"]
     assert new_txs[1]["category"] == "Other"
     assert not new_txs[1].get("transfer_pair_id")
+    # existing_txs are read-only inputs and must not be mutated; the matched
+    # update is reported explicitly for the caller to apply atomically.
+    assert existing[0]["category"] == "Other"
+    assert not existing[0].get("transfer_pair_id")
+    assert matched_existing == [{
+        "id": 42,
+        "category": "Transfer",
+        "transfer_pair_id": new_txs[0]["transfer_pair_id"],
+    }]

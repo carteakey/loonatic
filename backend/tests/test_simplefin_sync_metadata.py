@@ -195,7 +195,12 @@ def test_simplefin_pending_to_posted_shifted_date_updates_in_place(client, db, m
     _install_sync(client, db, monkeypatch, [_sync_payload([pending]), _sync_payload([posted])])
 
     assert client.post("/api/import/simplefin/sync").status_code == 200
-    posted_date = db.query(Transaction).one().date
+    first = db.query(Transaction).one()
+    # provider_tx_id is stored on first insert (and the row hash is the
+    # stable provider hash, which is what survives the date shift).
+    assert first.provider_tx_id == "tx-1"
+    assert first.hash == Transaction.compute_provider_hash(first.account_id, "tx-1")
+    posted_date = first.date
     assert client.post("/api/import/simplefin/sync").status_code == 200
 
     rows = db.query(Transaction).all()
@@ -203,6 +208,7 @@ def test_simplefin_pending_to_posted_shifted_date_updates_in_place(client, db, m
     assert rows[0].date != posted_date
     assert rows[0].pending is False
     assert rows[0].amount == -20.00
+    assert rows[0].provider_tx_id == "tx-1"
 
 
 def test_simplefin_posted_then_pending_same_provider_id_still_one_row(client, db, monkeypatch):

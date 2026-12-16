@@ -58,9 +58,19 @@ def _is_pair(amt_a, date_a, acct_a, amt_b, date_b, acct_b) -> bool:
     return True
 
 
+def is_linked_transfer(category, transfer_pair_id=None) -> bool:
+    """True if a row/dict is protected as a transfer leg.
+
+    Either an explicit ``transfer_pair_id`` link, or — for legs detected at
+    import time and stored before pair ids could be persisted — the
+    ``Transfer`` category itself. Shared by the detector and recategorize.
+    """
+    return bool(transfer_pair_id) or category == "Transfer"
+
+
 def _is_linked(tx: dict) -> bool:
     """True if a transaction dict already carries a transfer link."""
-    return bool(tx.get("transfer_pair_id")) or tx.get("category") == "Transfer"
+    return is_linked_transfer(tx.get("category"), tx.get("transfer_pair_id"))
 
 
 # ─── Import-time detector (operates on dicts, pre-insert) ─────────────────
@@ -68,6 +78,7 @@ def _is_linked(tx: dict) -> bool:
 def detect_internal_transfers(
     new_txs: list[dict],
     existing_txs: list[dict] | None = None,
+    matched_existing: list[dict] | None = None,
 ) -> int:
     """
     Mark transfer pairs within new_txs (and optionally against existing_txs)
@@ -79,11 +90,15 @@ def detect_internal_transfers(
 
     new_txs: list of transaction dicts (mutable, category set in place).
     existing_txs: already-committed transactions to match against. Pass the
-                  last 5 days of committed txns for SimpleFIN syncs. Matched
-                  existing dicts receive the pair's transfer_pair_id (and
-                  category) as a proposal for the caller to persist.
-                  Dicts may carry "id" (DB primary key) — unused for pairing,
-                  which is by position.
+                  last 5 days of committed txns for SimpleFIN syncs. These
+                  dicts are treated as read-only and are never mutated.
+                  Dicts should carry "id" (DB primary key) and, when present,
+                  "transfer_pair_id".
+    matched_existing: optional list to fill with explicit updates for matched
+                  existing rows: {"id", "category": "Transfer",
+                  "transfer_pair_id"}. The caller applies these to the ORM
+                  rows in the same transaction as the new inserts, so both
+                  legs persist atomically.
 
     Returns the number of newly marked transfers (counting new_txs legs).
     """
@@ -137,11 +152,17 @@ def detect_internal_transfers(
                 tx_a["amount"], tx_a["date"], tx_a.get("account_id"),
                 tx_b["amount"], tx_b["date"], tx_b.get("account_id"),
             ):
-                pair_id = tx_b.get("transfer_pair_id") or fresh_pair_id()
+                pair_id = fresh_pair_id()
                 new_txs[i]["category"] = "Transfer"
                 new_txs[i]["transfer_pair_id"] = pair_id
-                tx_b["category"] = "Transfer"
-                tx_b["transfer_pair_id"] = pair_id
+                # tx_b (existing_txs) is read-only input: intentionally not mutated.
+                # Report the matched update explicitly for the caller to apply.
+                if matched_existing is not None:
+                    matched_existing.append({
+                        "id": tx_b.get("id"),
+                        "category": "Transfer",
+                        "transfer_pair_id": pair_id,
+                    })
                 used_existing.add(existing_idx)
                 paired.add(i)
                 marked += 1

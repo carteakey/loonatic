@@ -194,3 +194,133 @@ def test_recategorize_preserves_linked_transfer_pair(client, db, monkeypatch):
 
     control = db.query(Transaction).filter(Transaction.amount == -20.00).one()
     assert control.category == "Dining"
+
+
+def test_recategorize_preserves_transfer_rows_from_real_sync(client, db, monkeypatch):
+    """End-to-end: legs created by a real SimpleFIN sync (stored Transfer
+    with a shared persisted pair id) must survive batch recategorize."""
+    from datetime import datetime, timedelta
+
+    from backend.config import settings
+    from backend.db.models import CategoryRule
+    from backend.ingestion.simplefin import SimpleFinClient
+
+    monkeypatch.setattr(settings, "PASSWORD", "")
+    monkeypatch.setattr(settings, "SIMPLEFIN_ACCESS_URL", "https://user:pass@example.com/simplefin")
+    posted = int((datetime.now() - timedelta(days=1)).timestamp())
+    payload = {
+        "accounts": [
+            {
+                "id": "acct-a", "name": "Chequing", "org": {"name": "Test Bank"},
+                "balance": "100.00", "currency": "CAD",
+                "transactions": [
+                    {"id": "tx-out", "posted": posted, "amount": "-500.00", "description": "MOVE MONEY OUT"},
+                    {"id": "tx-fee", "posted": posted, "amount": "-20.00", "description": "MOVE MONEY FEE"},
+                ],
+            },
+            {
+                "id": "acct-b", "name": "Savings", "org": {"name": "Test Bank"},
+                "balance": "600.00", "currency": "CAD",
+                "transactions": [
+                    {"id": "tx-in", "posted": posted, "amount": "500.00", "description": "MOVE MONEY IN"},
+                ],
+            },
+        ]
+    }
+
+    async def fake_fetch(self, start_date=None, end_date=None):
+        return payload
+
+    monkeypatch.setattr(SimpleFinClient, "fetch_accounts", fake_fetch)
+    sync = client.post("/api/import/simplefin/sync")
+    assert sync.status_code == 200
+    assert sync.json()["imported"] == 3
+
+    legs = db.query(Transaction).filter(Transaction.amount.in_([-500.00, 500.00])).all()
+    assert len(legs) == 2
+    assert all(r.category == "Transfer" for r in legs)  # detected at import
+    assert legs[0].transfer_pair_id
+    assert legs[0].transfer_pair_id == legs[1].transfer_pair_id
+
+    db.add(CategoryRule(pattern="MOVE MONEY", category="Dining", priority=10))
+    db.commit()
+
+    res = client.post("/api/transactions/recategorize")
+    assert res.status_code == 200
+    assert res.json()["updated"] == 1  # only the unlinked -20 control flips
+
+    legs = db.query(Transaction).filter(Transaction.amount.in_([-500.00, 500.00])).all()
+    assert all(r.category == "Transfer" for r in legs)
+
+    control = db.query(Transaction).filter(Transaction.amount == -20.00).one()
+    assert control.category == "Dining"
+
+
+def test_simplefin_sync_links_existing_leg_and_recategorize_preserves_pair(client, db, monkeypatch):
+    """Real sync: +500 credit in acct A pairs with a pre-existing -500 Other
+    debit in acct B; both legs become Transfer with one shared pair id, and
+    batch recategorize (Dining rule) cannot flip either leg."""
+    from datetime import datetime, timedelta
+
+    from backend.config import settings
+    from backend.db.models import CategoryRule
+    from backend.ingestion.simplefin import SimpleFinClient
+
+    monkeypatch.setattr(settings, "PASSWORD", "")
+    monkeypatch.setattr(settings, "SIMPLEFIN_ACCESS_URL", "https://user:pass@example.com/simplefin")
+
+    sav = _account(db, "acct-b", name="Savings")
+    debit_day = date.today() - timedelta(days=1)
+    db.add(Transaction(
+        date=debit_day, amount=-500.00, merchant="MOVE MONEY OUT", category="Other",
+        account_id=sav.id, source=DataSource.SIMPLEFIN, currency="CAD",
+        hash=Transaction.compute_hash(debit_day, -500.00, "MOVE MONEY OUT", sav.id),
+    ))
+    db.commit()
+    debit_id = db.query(Transaction).one().id
+
+    posted = int((datetime.now() - timedelta(days=1)).timestamp())
+    payload = {
+        "accounts": [
+            {
+                "id": "acct-a", "name": "Chequing", "org": {"name": "Test Bank"},
+                "balance": "100.00", "currency": "CAD",
+                "transactions": [
+                    {"id": "tx-in", "posted": posted, "amount": "500.00", "description": "MOVE MONEY IN"},
+                ],
+            },
+            {
+                "id": "acct-b", "name": "Savings", "org": {"name": "Test Bank"},
+                "balance": "600.00", "currency": "CAD",
+                "transactions": [],
+            },
+        ]
+    }
+
+    async def fake_fetch(self, start_date=None, end_date=None):
+        return payload
+
+    monkeypatch.setattr(SimpleFinClient, "fetch_accounts", fake_fetch)
+    sync = client.post("/api/import/simplefin/sync")
+    assert sync.status_code == 200
+    assert sync.json()["imported"] == 1
+
+    debit = db.query(Transaction).filter(Transaction.id == debit_id).one()
+    credit = db.query(Transaction).filter(Transaction.amount == 500.00).one()
+    assert debit.category == "Transfer"
+    assert credit.category == "Transfer"
+    assert credit.provider_tx_id == "tx-in"
+    assert debit.transfer_pair_id
+    assert debit.transfer_pair_id == credit.transfer_pair_id
+
+    db.add(CategoryRule(pattern="MOVE MONEY", category="Dining", priority=10))
+    db.commit()
+    res = client.post("/api/transactions/recategorize")
+    assert res.status_code == 200
+    assert res.json()["updated"] == 0
+
+    debit = db.query(Transaction).filter(Transaction.id == debit_id).one()
+    credit = db.query(Transaction).filter(Transaction.amount == 500.00).one()
+    assert debit.category == "Transfer"
+    assert credit.category == "Transfer"
+    assert debit.transfer_pair_id == credit.transfer_pair_id
