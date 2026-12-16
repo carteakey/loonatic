@@ -172,6 +172,70 @@ def test_chat_briefing_uses_user_safe_endpoint(client, db, monkeypatch):
     assert payload["context"]["period"] == "weekly"
 
 
+def test_chat_briefing_accepts_daily_period(client, db, monkeypatch):
+    from backend.config import settings
+
+    monkeypatch.setattr(settings, "PASSWORD", "")
+    account = _add_account(db)
+    _add_tx(db, date(2026, 4, 25), -42.50, "Loblaws", "Groceries", account.id)
+    db.commit()
+
+    async def fake_chat_completion(messages, tools=None, temperature=0.3):
+        assert "Loblaws" in messages[1]["content"]
+        return {"content": "Daily status from chat briefing.", "tool_calls": None}
+
+    monkeypatch.setattr("backend.ai.briefings.provider.chat_completion", fake_chat_completion)
+
+    response = client.post(
+        "/api/chat/briefing",
+        json={"period": "daily", "end_date": "2026-04-25"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["summary"] == "Daily status from chat briefing."
+    assert payload["context"]["period"] == "daily"
+
+
+def test_chat_briefing_rejects_unknown_period(client, db, monkeypatch):
+    from backend.config import settings
+
+    monkeypatch.setattr(settings, "PASSWORD", "")
+    response = client.post("/api/chat/briefing", json={"period": "monthly"})
+    assert response.status_code == 200
+    assert response.json() == {"error": "period must be 'daily' or 'weekly'", "summary": None}
+
+
+def test_chat_private_daily_redacts_merchant_before_provider(client, db, monkeypatch):
+    from backend.config import settings
+
+    monkeypatch.setattr(settings, "PASSWORD", "")
+    account = _add_account(db)
+    _add_tx(db, date(2026, 4, 25), -42.50, "qxw-sentinel-cafe-7", "Dining", account.id)
+    _add_tx(db, date(2026, 4, 25), -5.00, "control-cafe", "Dining", account.id, sequence=1)
+    db.commit()
+
+    captured = []
+
+    async def fake_chat_completion(messages, tools=None, temperature=0.3):
+        captured.append(messages)
+        return {"content": "Private daily status.", "tool_calls": None}
+
+    monkeypatch.setattr("backend.ai.briefings.provider.chat_completion", fake_chat_completion)
+
+    response = client.post(
+        "/api/chat/briefing",
+        json={"period": "daily", "end_date": "2026-04-25", "redact_merchants": True},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["summary"] == "Private daily status."
+    assert response.json()["context"]["privacy"]["merchants_redacted"] is True
+    assert "sentinel" not in response.text.lower()
+    assert "sentinel" not in json.dumps(captured).lower()
+    assert "REDACTED" in json.dumps(captured)
+
+
 SENTINEL_MERCHANT = "qxw-sentinel-merchant-9"
 
 

@@ -1,40 +1,15 @@
 """Dashboard API router — pre-computed KPIs and breakdowns."""
 from collections import defaultdict
 from datetime import date, timedelta
-from statistics import mean, median
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func, or_
 from backend.db.database import get_db
-from backend.db.models import Transaction, Account, AccountType, Holding, Snapshot
+from backend.db.models import Transaction, Account, Holding, Snapshot
 from backend.ingestion.fx import convert, get_rate_info_sync
+from backend.reporting import budget_transaction_query, cash_flow, detect_recurring
 from backend.routers.holdings import latest_holdings
 
 router = APIRouter()
-
-INVESTMENT_ACCOUNT_TYPES = {
-    AccountType.TFSA,
-    AccountType.RRSP,
-    AccountType.FHSA,
-    AccountType.MARGIN,
-    AccountType.CRYPTO,
-}
-
-
-def _budget_transaction_query(db: Session):
-    """Transactions that belong to cash-flow/budget reporting."""
-    from sqlalchemy import and_
-    return (
-        db.query(Transaction)
-        .outerjoin(Account, Transaction.account_id == Account.id)
-        .filter(or_(
-            Transaction.account_id.is_(None),
-            and_(
-                Account.account_type.notin_(INVESTMENT_ACCOUNT_TYPES),
-                Account.on_budget.is_(True)
-            )
-        ), Transaction.split_parent.is_(False))
-    )
 
 
 @router.get("")
@@ -49,22 +24,16 @@ def get_dashboard(
     window_days = max(1, (period_end - cutoff).days + 1)
     prev_cutoff = cutoff - timedelta(days=window_days)
 
-    # Current period transactions
-    txs = _budget_transaction_query(db).filter(
-        Transaction.date >= cutoff,
-        Transaction.date <= period_end,
-    ).all()
-    prev_txs = _budget_transaction_query(db).filter(
-        Transaction.date >= prev_cutoff, Transaction.date < cutoff
-    ).all()
+    # Current and previous periods share the reporting definition.
+    current = cash_flow(db, cutoff, period_end)
+    previous = cash_flow(db, prev_cutoff, cutoff - timedelta(days=1))
+    txs = current.transactions
 
-    # KPIs — exclude Transfer category to avoid double-counting internal moves
-    TRANSFER_CAT = "Transfer"
-    income = sum(tx.amount for tx in txs if tx.amount > 0 and tx.category != TRANSFER_CAT)
-    expenses = abs(sum(tx.amount for tx in txs if tx.amount < 0 and tx.category != TRANSFER_CAT))
-    prev_income = sum(tx.amount for tx in prev_txs if tx.amount > 0 and tx.category != TRANSFER_CAT)
-    prev_expenses = abs(sum(tx.amount for tx in prev_txs if tx.amount < 0 and tx.category != TRANSFER_CAT))
-    transfer_count = sum(1 for tx in txs if tx.category == TRANSFER_CAT)
+    income = current.income
+    expenses = current.spending
+    prev_income = previous.income
+    prev_expenses = previous.spending
+    transfer_count = current.transfer_count
 
     savings_rate = ((income - expenses) / income * 100) if income > 0 else 0
 
@@ -84,56 +53,28 @@ def get_dashboard(
                 fx_cache[ccy] = get_rate_info_sync(ccy, "CAD", db=db)["rate"]
             total_holdings += convert(h.market_value, ccy, fx_cache[ccy])
 
-    # Spending by category (exclude Transfer)
-    category_spending = {}
-    for tx in txs:
-        if tx.amount < 0 and tx.category != TRANSFER_CAT:
-            cat = tx.category or "Other"
-            category_spending.setdefault(cat, {"total": 0, "count": 0})
-            category_spending[cat]["total"] += abs(tx.amount)
-            category_spending[cat]["count"] += 1
-
-    # Previous period for deltas (exclude Transfer)
-    prev_category_spending = {}
-    for tx in prev_txs:
-        if tx.amount < 0 and tx.category != TRANSFER_CAT:
-            cat = tx.category or "Other"
-            prev_category_spending.setdefault(cat, 0)
-            prev_category_spending[cat] += abs(tx.amount)
+    prev_category_spending = {
+        cat: data["amount"] for cat, data in previous.category_totals.items()
+    }
 
     spending_breakdown = []
-    for cat, data in sorted(category_spending.items(), key=lambda x: -x[1]["total"]):
+    for cat, data in sorted(current.category_totals.items(), key=lambda x: -x[1]["amount"]):
         prev_amount = prev_category_spending.get(cat, 0)
-        delta_pct = ((data["total"] - prev_amount) / prev_amount * 100) if prev_amount > 0 else 0
+        delta_pct = ((data["amount"] - prev_amount) / prev_amount * 100) if prev_amount > 0 else 0
         spending_breakdown.append({
             "category": cat,
-            "amount": round(data["total"], 2),
+            "amount": round(data["amount"], 2),
             "count": data["count"],
-            "pct_of_total": round(data["total"] / expenses * 100, 1) if expenses > 0 else 0,
+            "pct_of_total": round(data["amount"] / expenses * 100, 1) if expenses > 0 else 0,
             "delta_pct": round(delta_pct, 1),
         })
 
-    # Top merchants (exclude Transfer)
-    merchant_totals = {}
-    for tx in txs:
-        if tx.amount < 0 and tx.category != TRANSFER_CAT:
-            m = tx.normalized_merchant or tx.merchant
-            merchant_totals.setdefault(m, {"total": 0, "count": 0})
-            merchant_totals[m]["total"] += abs(tx.amount)
-            merchant_totals[m]["count"] += 1
-
     top_merchants = [
-        {"merchant": m, "amount": round(d["total"], 2), "count": d["count"]}
-        for m, d in sorted(merchant_totals.items(), key=lambda x: -x[1]["total"])[:10]
+        {"merchant": m, "amount": round(d["amount"], 2), "count": d["count"]}
+        for m, d in sorted(current.merchant_totals.items(), key=lambda x: -x[1]["amount"])[:10]
     ]
 
-    # Daily spending (for bar chart) — exclude Transfer
-    daily_spending = {}
-    for tx in txs:
-        if tx.amount < 0 and tx.category != TRANSFER_CAT:
-            day = tx.date.isoformat()
-            daily_spending.setdefault(day, 0)
-            daily_spending[day] += abs(tx.amount)
+    daily_spending = current.daily_spending
 
     return {
         "period_days": window_days,
@@ -198,7 +139,7 @@ def get_net_worth(
     current = sum(a.balance for a in accounts)
 
     txs = (
-        _budget_transaction_query(db)
+        budget_transaction_query(db)
         .filter(Transaction.date >= cutoff)
         .order_by(Transaction.date.asc())
         .all()
@@ -241,52 +182,19 @@ def get_net_worth(
 # ─── Cash flow forecast ──────────────────────────────────────────────
 
 
-def _detect_recurring(txs: list[Transaction], min_occurrences: int = 3, tolerance: float = 0.15) -> list[dict]:
-    """
-    Group transactions by normalized merchant; for each group check for a stable
-    cadence (avg interval in days) and amount (within tolerance).
-    Returns list of detected recurring series.
-    """
-    by_merchant: dict[str, list[Transaction]] = defaultdict(list)
-    for tx in txs:
-        key = (tx.normalized_merchant or tx.merchant).strip().lower()
-        if key:
-            by_merchant[key].append(tx)
-
-    detected = []
-    for merchant, items in by_merchant.items():
-        # Skip transfers — internal moves look periodic but aren't real spend
-        if any(t.category == "Transfer" for t in items):
-            continue
-        if len(items) < min_occurrences:
-            continue
-        items.sort(key=lambda t: t.date)
-        intervals = [(items[i].date - items[i - 1].date).days for i in range(1, len(items))]
-        if not intervals:
-            continue
-        cadence = median(intervals)
-        if cadence < 5 or cadence > 45:
-            # Focus on weekly-to-monthly recurring; skip daily noise and annual events
-            continue
-
-        amounts = [t.amount for t in items]
-        avg_amt = mean(amounts)
-        if avg_amt == 0:
-            continue
-        variance_ok = all(abs(a - avg_amt) / abs(avg_amt) <= tolerance for a in amounts) if avg_amt else False
-        if not variance_ok:
-            continue
-
-        detected.append({
-            "merchant": merchant,
-            "avg_amount": round(avg_amt, 2),
-            "cadence_days": int(round(cadence)),
-            "count": len(items),
-            "last_seen": items[-1].date.isoformat(),
-        })
-
-    detected.sort(key=lambda r: abs(r["avg_amount"]), reverse=True)
-    return detected
+def _recurring_rows(txs):
+    series = detect_recurring(txs, as_of=date.today())
+    return [
+        {
+            "merchant": s.merchant,
+            "avg_amount": s.avg_amount,
+            "cadence_days": s.cadence_days,
+            "count": s.count,
+            "last_seen": s.last_seen.isoformat(),
+            "next_estimated": s.next_estimated.isoformat(),
+        }
+        for s in series
+    ]
 
 
 @router.get("/cashflow-forecast")
@@ -295,8 +203,8 @@ def get_cashflow_forecast(
     db: Session = Depends(get_db),
 ):
     lookback = date.today() - timedelta(days=180)
-    txs = _budget_transaction_query(db).filter(Transaction.date >= lookback).all()
-    recurring = _detect_recurring(txs)
+    txs = budget_transaction_query(db).filter(Transaction.date >= lookback).all()
+    recurring = _recurring_rows(txs)
 
     today = date.today()
     # Project forward for N months

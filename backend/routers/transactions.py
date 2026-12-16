@@ -5,7 +5,6 @@ import re
 import uuid
 from collections import defaultdict
 from datetime import date as dt_date, timedelta
-from statistics import mean, median
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import case, func
@@ -15,6 +14,7 @@ from backend.db.database import SessionLocal, get_db
 from backend.db.models import Transaction, CategoryRule, AppConfig, Account, AccountType, DataSource
 from backend.ingestion.categorizer import categorize_transactions, ai_categorize_batch
 from backend.ingestion.transfer_detector import redetect_transfers_in_db
+from backend.reporting import budget_transaction_query, detect_recurring
 
 router = APIRouter()
 RECATEGORIZE_JOBS: dict[str, dict] = {}
@@ -778,60 +778,30 @@ def list_recurring(db: Session = Depends(get_db)):
     stable amount (±15%), cadence 5-45 days. Classifies each.
     """
     lookback = dt_date.today() - timedelta(days=180)
-    from backend.routers.dashboard import _budget_transaction_query
     txs = (
-        _budget_transaction_query(db)
+        budget_transaction_query(db)
         .filter(
             Transaction.date >= lookback,
             Transaction.amount < 0,
-            Transaction.category != "Transfer",
         )
         .all()
     )
 
-    by_merchant: dict[str, list[Transaction]] = defaultdict(list)
-    for tx in txs:
-        key = (tx.normalized_merchant or tx.merchant or "").strip().lower()
-        if key:
-            by_merchant[key].append(tx)
-
     rows = []
-    for merchant, items in by_merchant.items():
-        if len(items) < 3:
+    for series in detect_recurring(txs, as_of=dt_date.today()):
+        if not series.is_outflow:
             continue
-        items.sort(key=lambda t: t.date)
-        intervals = [(items[i].date - items[i - 1].date).days for i in range(1, len(items))]
-        if not intervals:
-            continue
-        cadence = median(intervals)
-        if cadence < 5 or cadence > 45:
-            # Focus on weekly-to-monthly recurring; skip daily noise and annual events
-            continue
-
-        amounts = [t.amount for t in items]
-        avg_amt = mean(amounts)
-        if avg_amt == 0:
-            continue
-        variance_ok = all(abs(a - avg_amt) / abs(avg_amt) <= 0.15 for a in amounts)
-        if not variance_ok:
-            continue
-
-        cadence_days = int(round(cadence))
-        annual = abs(avg_amt) * (365 / cadence)
-        last = items[-1]
-        next_est = last.date + timedelta(days=cadence_days)
-
         rows.append({
-            "merchant": merchant,
-            "display_name": last.merchant,
-            "category": last.category or "Other",
-            "avg_amount": round(abs(avg_amt), 2),
-            "cadence_days": cadence_days,
-            "count": len(items),
-            "annual_cost": round(annual, 2),
-            "last_charge": last.date.isoformat(),
-            "next_estimated": next_est.isoformat(),
-            "currency": last.currency,
+            "merchant": series.merchant,
+            "display_name": series.raw_name,
+            "category": series.category,
+            "avg_amount": series.typical_amount,
+            "cadence_days": series.cadence_days,
+            "count": series.count,
+            "annual_cost": series.annual_cost,
+            "last_charge": series.last_seen.isoformat(),
+            "next_estimated": series.next_estimated.isoformat(),
+            "currency": series.currency,
         })
 
     rows.sort(key=lambda s: s["annual_cost"], reverse=True)

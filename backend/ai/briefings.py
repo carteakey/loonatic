@@ -1,40 +1,17 @@
 """Daily and weekly financial briefing generation."""
 import copy
-from collections import defaultdict
 from datetime import date, timedelta
 import json
 
-from sqlalchemy import func, or_
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.ai import provider
 from backend.config import settings
-from backend.db.models import Account, AccountType, Transaction
+from backend.db.models import Account, Transaction
+from backend.reporting import CashFlow, budget_transaction_query, cash_flow, detect_recurring
 
 REDACTED_MERCHANT = "REDACTED"
-
-INVESTMENT_ACCOUNT_TYPES = {
-    AccountType.TFSA,
-    AccountType.RRSP,
-    AccountType.FHSA,
-    AccountType.MARGIN,
-    AccountType.CRYPTO,
-}
-
-
-def _budget_transaction_query(db: Session):
-    from sqlalchemy import and_
-    return (
-        db.query(Transaction)
-        .outerjoin(Account, Transaction.account_id == Account.id)
-        .filter(or_(
-            Transaction.account_id.is_(None),
-            and_(
-                Account.account_type.notin_(INVESTMENT_ACCOUNT_TYPES),
-                Account.on_budget.is_(True)
-            )
-        ), Transaction.split_parent.is_(False))
-    )
 
 
 BRIEFING_SYSTEM_PROMPT = """You write concise personal finance status briefings for Loonatic.
@@ -73,38 +50,19 @@ def build_transaction_briefing_context(
     prev_start = start - timedelta(days=days)
     prev_end = start - timedelta(days=1)
 
-    txs = (
-        _budget_transaction_query(db)
-        .filter(Transaction.date >= start, Transaction.date <= end)
-        .order_by(Transaction.date.desc(), Transaction.id.desc())
-        .all()
-    )
-    prev_txs = (
-        _budget_transaction_query(db)
-        .filter(Transaction.date >= prev_start, Transaction.date <= prev_end)
-        .all()
-    )
+    current = cash_flow(db, start, end)
+    previous = cash_flow(db, prev_start, prev_end)
+    # Newest first for included rows / counts, as before.
+    txs = sorted(current.transactions, key=lambda tx: (tx.date, tx.id or 0), reverse=True)
 
-    income = sum(tx.amount for tx in txs if tx.amount > 0)
-    expenses = abs(sum(tx.amount for tx in txs if tx.amount < 0))
-    prev_expenses = abs(sum(tx.amount for tx in prev_txs if tx.amount < 0))
+    income = current.income
+    expenses = current.spending
+    prev_expenses = previous.spending
     net_cash_flow = income - expenses
 
-    category_totals: dict[str, dict] = defaultdict(lambda: {"amount": 0.0, "count": 0})
-    merchant_totals: dict[str, dict] = defaultdict(lambda: {"amount": 0.0, "count": 0})
-    daily_spending: dict[str, float] = defaultdict(float)
-
-    for tx in txs:
-        if tx.amount >= 0:
-            continue
-        category = tx.category or "Other"
-        merchant = _merchant_name(tx)
-        amount = abs(tx.amount)
-        category_totals[category]["amount"] += amount
-        category_totals[category]["count"] += 1
-        merchant_totals[merchant]["amount"] += amount
-        merchant_totals[merchant]["count"] += 1
-        daily_spending[tx.date.isoformat()] += amount
+    category_totals = current.category_totals
+    merchant_totals = current.merchant_totals
+    daily_spending = current.daily_spending
 
     top_categories = _ranked_rows(category_totals, expenses, limit=8)
     # Group and rank by the real merchant first, then mask display names so
@@ -113,8 +71,10 @@ def build_transaction_briefing_context(
     if redact_merchants:
         for row in top_merchants:
             row["name"] = REDACTED_MERCHANT
-    largest_transactions = _largest_transactions(txs, limit=8, redact_merchants=redact_merchants)
-    unusual_spending = _unusual_spending(category_totals, prev_txs, expenses)
+    largest_transactions = _largest_transactions(
+        current.spending_transactions, limit=8, redact_merchants=redact_merchants
+    )
+    unusual_spending = _unusual_spending(category_totals, previous, expenses)
     recurring = _recurring_activity(db, start, end, redact_merchants=redact_merchants)
     account_freshness = _account_freshness(db, end)
 
@@ -229,11 +189,10 @@ def _largest_transactions(txs: list[Transaction], limit: int, redact_merchants: 
     return [_transaction_row(tx, redact_merchants=redact_merchants) for tx in outflows[:limit]]
 
 
-def _unusual_spending(current_categories: dict[str, dict], prev_txs: list[Transaction], total: float) -> list[dict]:
-    prev_categories: dict[str, float] = defaultdict(float)
-    for tx in prev_txs:
-        if tx.amount < 0:
-            prev_categories[tx.category or "Other"] += abs(tx.amount)
+def _unusual_spending(current_categories: dict[str, dict], previous: CashFlow, total: float) -> list[dict]:
+    prev_categories: dict[str, float] = {
+        category: data["amount"] for category, data in previous.category_totals.items()
+    }
 
     rows = []
     for category, data in current_categories.items():
@@ -254,47 +213,27 @@ def _unusual_spending(current_categories: dict[str, dict], prev_txs: list[Transa
 def _recurring_activity(db: Session, start: date, end: date, redact_merchants: bool = False) -> dict:
     lookback = end - timedelta(days=180)
     txs = (
-        _budget_transaction_query(db)
+        budget_transaction_query(db)
         .filter(Transaction.date >= lookback, Transaction.date <= end, Transaction.amount < 0)
         .all()
     )
 
-    by_merchant: dict[str, list[Transaction]] = defaultdict(list)
-    for tx in txs:
-        key = (tx.normalized_merchant or tx.merchant or "").strip().lower()
-        if key:
-            by_merchant[key].append(tx)
-
     seen = []
     due_soon = []
-    for items in by_merchant.values():
-        if len(items) < 3:
+    for series in detect_recurring(txs, as_of=end):
+        if not series.is_outflow:
             continue
-        items.sort(key=lambda tx: tx.date)
-        intervals = [(items[i].date - items[i - 1].date).days for i in range(1, len(items))]
-        cadence = _median(intervals)
-        if cadence < 5 or cadence > 45:
-            continue
-        amounts = [tx.amount for tx in items]
-        avg_amount = sum(amounts) / len(amounts)
-        if avg_amount == 0:
-            continue
-        variance_ok = all(abs(a - avg_amount) / abs(avg_amount) <= 0.15 for a in amounts)
-        if not variance_ok:
-            continue
-        last = items[-1]
         row = {
-            "merchant": REDACTED_MERCHANT if redact_merchants else _merchant_name(last),
-            "avg_amount": round(abs(avg_amount), 2),
-            "cadence_days": int(round(cadence)),
-            "last_seen": last.date.isoformat(),
-            "next_estimated": (last.date + timedelta(days=int(round(cadence)))).isoformat(),
-            "category": last.category or "Other",
+            "merchant": REDACTED_MERCHANT if redact_merchants else series.display_name,
+            "avg_amount": series.typical_amount,
+            "cadence_days": series.cadence_days,
+            "last_seen": series.last_seen.isoformat(),
+            "next_estimated": series.next_estimated.isoformat(),
+            "category": series.category,
         }
-        if start <= last.date <= end:
+        if start <= series.last_seen <= end:
             seen.append(row)
-        next_estimated = last.date + timedelta(days=int(round(cadence)))
-        if end < next_estimated <= end + timedelta(days=7):
+        if end < series.next_estimated <= end + timedelta(days=7):
             due_soon.append(row)
 
     return {
@@ -372,11 +311,3 @@ def _pct_delta(current: float, previous: float) -> float:
     if previous == 0:
         return 0 if current == 0 else 100
     return round((current - previous) / previous * 100, 1)
-
-
-def _median(values: list[int]) -> float:
-    ordered = sorted(values)
-    mid = len(ordered) // 2
-    if len(ordered) % 2:
-        return float(ordered[mid])
-    return (ordered[mid - 1] + ordered[mid]) / 2
