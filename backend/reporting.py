@@ -51,21 +51,32 @@ def merchant_key(tx) -> str:
     return (tx.normalized_merchant or tx.merchant or "").strip().lower()
 
 
-def budget_transaction_query(db: Session):
-    """Transactions eligible for cash-flow/budget reporting."""
+def budget_transaction_query(db: Session, *, include_off_budget: bool = False):
+    """Transactions eligible for cash-flow/budget reporting.
+
+    ``include_off_budget=True`` (explicit browsing/search only, never
+    totals) drops the ``on_budget`` filter but still excludes investment
+    account types — matching the ledger's ``include_off_budget`` semantics
+    and the pre-unification chat search behaviour.
+    """
+    eligible_no_account = Transaction.account_id.is_(None)
+    if include_off_budget:
+        account_filter = or_(
+            eligible_no_account,
+            Account.account_type.notin_(INVESTMENT_ACCOUNT_TYPES),
+        )
+    else:
+        account_filter = or_(
+            eligible_no_account,
+            and_(
+                Account.account_type.notin_(INVESTMENT_ACCOUNT_TYPES),
+                Account.on_budget.is_(True),
+            ),
+        )
     return (
         db.query(Transaction)
         .outerjoin(Account, Transaction.account_id == Account.id)
-        .filter(
-            or_(
-                Transaction.account_id.is_(None),
-                and_(
-                    Account.account_type.notin_(INVESTMENT_ACCOUNT_TYPES),
-                    Account.on_budget.is_(True),
-                ),
-            ),
-            Transaction.split_parent.is_(False),
-        )
+        .filter(account_filter, Transaction.split_parent.is_(False))
     )
 
 

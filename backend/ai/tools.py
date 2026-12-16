@@ -74,7 +74,7 @@ TOOL_DEFINITIONS = [
         "type": "function",
         "function": {
             "name": "search_transactions",
-            "description": "Search for specific transactions by merchant name, amount range, or date.",
+            "description": "Search for specific transactions by merchant name, amount range, or date. Searches include off-budget accounts (but not investment accounts) unless include_off_budget is false; this is row browsing, not a spending total.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -83,6 +83,7 @@ TOOL_DEFINITIONS = [
                     "max_amount": {"type": "number", "description": "Maximum transaction amount"},
                     "days": {"type": "integer", "description": "Number of days to look back"},
                     "limit": {"type": "integer", "description": "Max results (default 20)"},
+                    "include_off_budget": {"type": "boolean", "description": "Include off-budget accounts (default true for search)"},
                 },
                 "required": [],
             },
@@ -260,9 +261,12 @@ def _simulate_savings(db: Session, monthly_amount: float, years: int,
 
 
 def _search_transactions(db: Session, merchant: str = None, min_amount: float = None,
-                          max_amount: float = None, days: int = 90, limit: int = 20) -> dict:
+                          max_amount: float = None, days: int = 90, limit: int = 20,
+                          include_off_budget: bool = True) -> dict:
     cutoff = date.today() - timedelta(days=days)
-    q = budget_transaction_query(db).filter(Transaction.date >= cutoff)
+    # Search is explicit row browsing, not a spending total: it keeps the
+    # pre-unification behaviour of including off-budget accounts.
+    q = budget_transaction_query(db, include_off_budget=include_off_budget).filter(Transaction.date >= cutoff)
 
     if merchant:
         q = q.filter(Transaction.merchant.ilike(f"%{merchant}%"))

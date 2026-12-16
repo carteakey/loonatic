@@ -128,6 +128,51 @@ def test_cash_flow_split_parent_investment_and_pending_treatment(db):
     assert flow.category_totals["Groceries"]["amount"] == 35.00
 
 
+def test_search_transactions_finds_off_budget_rows(db):
+    """Regression (review round 1): chat search must not silently lose
+    off-budget accounts — it is browsing, not a spending total."""
+    off_budget_card = _account(
+        db, "Off Budget Card", AccountType.CREDIT_CARD, on_budget=False
+    )
+    on_budget = _account(db, "Chequing")
+    tfsa = _account(db, "TFSA", AccountType.TFSA)
+    _tx(db, off_budget_card.id, -42.00, "Cafe Nero", sequence=1)
+    _tx(db, on_budget.id, -10.00, "Cafe Nero", sequence=2)
+    _tx(db, tfsa.id, -99.00, "Cafe Nero", sequence=3)
+    db.commit()
+
+    found = json.loads(execute_tool("search_transactions", {"merchant": "Cafe Nero"}, db))
+    amounts = sorted(tx["amount"] for tx in found["transactions"])
+    # Off-budget (-42) and on-budget (-10) found; investment row (-99) excluded as on base.
+    assert found["count"] == 2
+    assert amounts == [-42.00, -10.00]
+
+    on_budget_only = json.loads(execute_tool(
+        "search_transactions", {"merchant": "Cafe Nero", "include_off_budget": False}, db
+    ))
+    assert on_budget_only["count"] == 1
+    assert on_budget_only["transactions"][0]["amount"] == -10.00
+
+
+def test_dashboard_forecast_projects_recurring_inflow(db, client, monkeypatch):
+    from backend.config import settings
+
+    monkeypatch.setattr(settings, "PASSWORD", "")
+    chequing = _account(db, "Chequing")
+    today = date.today()
+    for index, days_ago in enumerate((90, 60, 30)):
+        _tx(db, chequing.id, 2000.00, "Payroll", category="Income",
+            tx_date=today - timedelta(days=days_ago), sequence=index)
+    db.commit()
+
+    forecast = client.get("/api/dashboard/cashflow-forecast?months=1").json()
+    payroll = [r for r in forecast["recurring"] if r["merchant"] == "payroll"]
+    assert len(payroll) == 1
+    assert payroll[0]["avg_amount"] == 2000.00
+    assert forecast["months"][0]["projected_in"] == 2000.00
+    assert forecast["months"][0]["projected_out"] == 0.00
+
+
 def _bill(tx_date, amount=-50.00, merchant="Hydro One", category="Utilities"):
     return Transaction(
         date=tx_date, amount=amount, merchant=merchant,
