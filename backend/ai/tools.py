@@ -2,29 +2,11 @@
 import json
 from datetime import date, timedelta
 from sqlalchemy.orm import Session
-from sqlalchemy import func, or_
+from sqlalchemy import func
 from backend.ai.briefings import build_transaction_briefing_context
-from backend.db.models import Transaction, Holding, Account, AccountType, Snapshot, Category
+from backend.db.models import Transaction, Holding, Account
+from backend.reporting import budget_transaction_query, cash_flow, is_transfer_category, merchant_name
 from backend.routers.holdings import latest_holdings
-
-INVESTMENT_ACCOUNT_TYPES = {
-    AccountType.TFSA,
-    AccountType.RRSP,
-    AccountType.FHSA,
-    AccountType.MARGIN,
-    AccountType.CRYPTO,
-}
-
-
-def _budget_transaction_query(db: Session):
-    return (
-        db.query(Transaction)
-        .outerjoin(Account, Transaction.account_id == Account.id)
-        .filter(
-            or_(Transaction.account_id.is_(None), Account.account_type.notin_(INVESTMENT_ACCOUNT_TYPES)),
-            Transaction.split_parent.is_(False),
-        )
-    )
 
 
 # ─── Tool definitions (OpenAI function-calling format) ───────────────
@@ -110,11 +92,11 @@ TOOL_DEFINITIONS = [
         "type": "function",
         "function": {
             "name": "get_transaction_briefing_context",
-            "description": "Get weekly transaction briefing context including spending, income, pending/uncategorized counts, unusual spending, recurring activity, and stale account/reconnect nudges.",
+            "description": "Get daily or weekly transaction briefing context including spending, income, pending/uncategorized counts, unusual spending, recurring activity, and stale account/reconnect nudges.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "period": {"type": "string", "enum": ["weekly"], "description": "Briefing period"},
+                    "period": {"type": "string", "enum": ["daily", "weekly"], "description": "Briefing period"},
                     "include_transactions": {"type": "boolean", "description": "Whether to include recent transaction rows"},
                     "max_transactions": {"type": "integer", "description": "Maximum transaction rows if included"},
                 },
@@ -152,18 +134,29 @@ def execute_tool(name: str, arguments: dict, db: Session) -> str:
 
 def _query_spending(db: Session, category: str = None, merchant: str = None,
                     days: int = 30, group_by: str = "category") -> dict:
-    cutoff = date.today() - timedelta(days=days)
-    q = _budget_transaction_query(db).filter(Transaction.date >= cutoff, Transaction.amount < 0)
+    end = date.today()
+    start = end - timedelta(days=days)
+    flow = cash_flow(db, start, end)
 
-    if category:
-        q = q.filter(Transaction.category == category)
+    def merchant_matches(tx) -> bool:
+        if not merchant:
+            return True
+        needle = merchant.lower()
+        return needle in (tx.merchant or "").lower() or needle in (tx.normalized_merchant or "").lower()
+
+    if category and is_transfer_category(category):
+        # Explicit transfer browsing stays available; it is not spending.
+        txs = [tx for tx in flow.transfer_transactions if tx.amount < 0 and merchant_matches(tx)]
+    elif category:
+        txs = [
+            tx for tx in flow.spending_transactions
+            if (tx.category or "Other") == category and merchant_matches(tx)
+        ]
     else:
-        # Match the dashboard: internal transfers are not spending.
-        q = q.filter(or_(Transaction.category.is_(None), Transaction.category != "Transfer"))
-    if merchant:
-        q = q.filter(Transaction.merchant.ilike(f"%{merchant}%"))
+        # Default matches the dashboard: on-budget, non-transfer spending.
+        txs = [tx for tx in flow.spending_transactions if merchant_matches(tx)]
 
-    txs = q.all()
+    total = round(sum(abs(tx.amount) for tx in txs), 2)
 
     if group_by == "category":
         groups = {}
@@ -171,17 +164,17 @@ def _query_spending(db: Session, category: str = None, merchant: str = None,
             cat = tx.category or "Other"
             groups.setdefault(cat, 0)
             groups[cat] += abs(tx.amount)
-        return {"period_days": days, "total": sum(groups.values()), "breakdown": dict(sorted(groups.items(), key=lambda x: -x[1]))}
+        return {"period_days": days, "total": total, "breakdown": dict(sorted(groups.items(), key=lambda x: -x[1]))}
 
     elif group_by == "merchant":
         groups = {}
         for tx in txs:
-            m = tx.normalized_merchant or tx.merchant
+            m = merchant_name(tx)
             groups.setdefault(m, {"total": 0, "count": 0})
             groups[m]["total"] += abs(tx.amount)
             groups[m]["count"] += 1
         sorted_groups = dict(sorted(groups.items(), key=lambda x: -x[1]["total"])[:20])
-        return {"period_days": days, "top_merchants": sorted_groups}
+        return {"period_days": days, "total": total, "top_merchants": sorted_groups}
 
     elif group_by == "month":
         groups = {}
@@ -189,9 +182,9 @@ def _query_spending(db: Session, category: str = None, merchant: str = None,
             month_key = tx.date.strftime("%Y-%m")
             groups.setdefault(month_key, 0)
             groups[month_key] += abs(tx.amount)
-        return {"period_days": days, "monthly": dict(sorted(groups.items()))}
+        return {"period_days": days, "total": total, "monthly": dict(sorted(groups.items()))}
 
-    return {"period_days": days, "count": len(txs)}
+    return {"period_days": days, "total": total, "count": len(txs)}
 
 
 def _get_account_balances(db: Session) -> dict:
@@ -269,7 +262,7 @@ def _simulate_savings(db: Session, monthly_amount: float, years: int,
 def _search_transactions(db: Session, merchant: str = None, min_amount: float = None,
                           max_amount: float = None, days: int = 90, limit: int = 20) -> dict:
     cutoff = date.today() - timedelta(days=days)
-    q = _budget_transaction_query(db).filter(Transaction.date >= cutoff)
+    q = budget_transaction_query(db).filter(Transaction.date >= cutoff)
 
     if merchant:
         q = q.filter(Transaction.merchant.ilike(f"%{merchant}%"))

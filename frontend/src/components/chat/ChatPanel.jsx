@@ -58,10 +58,24 @@ export default function ChatPanel() {
             <div className="chat-presets" style={{ gridTemplateColumns: '1fr' }}>
               <button
                 type="button"
+                onClick={() => runPreset({ period: 'daily' })}
+                disabled={chatLoading}
+              >
+                Daily Brief
+              </button>
+              <button
+                type="button"
                 onClick={() => runPreset({ period: 'weekly' })}
                 disabled={chatLoading}
               >
                 Weekly Brief
+              </button>
+              <button
+                type="button"
+                onClick={() => runPreset({ period: 'daily', redact_merchants: true })}
+                disabled={chatLoading}
+              >
+                Private Daily
               </button>
             </div>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, lineHeight: 1.7, color: 'var(--ink-2)' }}>
