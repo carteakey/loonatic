@@ -74,6 +74,8 @@ class Transaction(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     memo: Mapped[str | None] = mapped_column(Text, nullable=True)
     pending: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    provider_tx_id: Mapped[str | None] = mapped_column(String(200), nullable=True, index=True)
+    transfer_pair_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     category_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
     split_parent: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     parent_transaction_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
@@ -90,6 +92,17 @@ class Transaction(Base):
     ) -> str:
         """Hash with sequence counter to avoid collisions on identical same-day transactions."""
         raw = f"{tx_date.isoformat()}|{amount:.2f}|{merchant.strip().lower()}|{account_id or 0}|{sequence}"
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    @staticmethod
+    def compute_provider_hash(account_id: int | None, provider_tx_id: str) -> str:
+        """Stable hash for a provider-identified transaction.
+
+        Unlike the fingerprint hash, this ignores date/amount/merchant, so a
+        pending transaction that later posts (possibly on a different date)
+        keeps the same identity and can be updated in place.
+        """
+        raw = f"provider|{account_id or 0}|{provider_tx_id}"
         return hashlib.sha256(raw.encode()).hexdigest()
 
 

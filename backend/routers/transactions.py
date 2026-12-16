@@ -941,7 +941,8 @@ def _run_recategorize(db: Session, job_id: str | None = None):
                 "category_hint": tx.category if tx.category_reason == "provider_category" else None,
             }
             for tx in chunk
-            if tx.category_reason != "manual" or (tx.category or "Other") == "Other"
+            if not getattr(tx, "transfer_pair_id", None)
+            and (tx.category_reason != "manual" or (tx.category or "Other") == "Other")
         ]
         if not payload:
             if job_id:
@@ -954,7 +955,9 @@ def _run_recategorize(db: Session, job_id: str | None = None):
         by_id = {tx.id: tx for tx in chunk}
         for row in payload:
             tx = by_id.get(row["_id"])
-            if tx and tx.category != row["category"]:
+            # Linked transfer legs keep their Transfer category regardless of
+            # merchant rules: the explicit pair link is independent of category.
+            if tx and not getattr(tx, "transfer_pair_id", None) and tx.category != row["category"]:
                 tx.category = row["category"]
                 tx.category_reason = row.get("category_reason") or "recategorized"
                 updated += 1

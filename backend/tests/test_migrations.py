@@ -36,6 +36,8 @@ def _assert_current_schema(engine):
         index["name"] for index in inspector.get_indexes("transactions")
     }
     assert "ix_transactions_pending" in transaction_indexes
+    assert "ix_transactions_provider_tx_id" in transaction_indexes
+    assert "ix_transactions_transfer_pair_id" in transaction_indexes
 
 
 def test_fresh_database_migrates_to_current_schema(tmp_path):
