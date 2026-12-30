@@ -85,7 +85,7 @@ To test AI briefings in the UI:
 
 1. Import transactions via CSV or sync SimpleFIN.
 2. Open chat with `⇧⌘K`.
-3. Use `Daily Brief`, `Weekly Brief`, or `Private Daily`.
+3. Use `Daily Brief` or `Weekly Brief` for a normal briefing, or `Private Daily` for a daily briefing with merchant names redacted before the request is sent to the AI provider.
 
 To smoke-test the automation endpoint:
 

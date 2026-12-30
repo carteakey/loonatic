@@ -124,8 +124,10 @@ export const useStore = create((set, get) => ({
     }
     set({ chatLoading: false });
   },
-  sendBriefing: async ({ period }) => {
-    const label = `${period === 'weekly' ? 'Weekly' : 'Daily'} transaction briefing`;
+  sendBriefing: async ({ period, redact_merchants = false }) => {
+    const label = redact_merchants
+      ? 'Private Daily transaction briefing'
+      : `${period === 'weekly' ? 'Weekly' : 'Daily'} transaction briefing`;
     const messages = [...get().chatMessages, { role: 'user', content: label }];
     set({ chatMessages: messages, chatLoading: true });
 
@@ -133,6 +135,7 @@ export const useStore = create((set, get) => ({
       const resp = await api.chatBriefing({
         period,
         include_transactions: false,
+        redact_merchants,
       });
       const content = resp.summary || resp.error || 'No briefing generated';
       set({ chatMessages: [...messages, { role: 'assistant', content }] });

@@ -40,28 +40,6 @@ def _parse_valet_observation(data: dict, series: str) -> tuple[float, date] | No
     return float(rate_str), obs_date
 
 
-async def fetch_rate(from_currency: str, to_currency: str = "CAD") -> float | None:
-    """Fetch the latest FX rate from Bank of Canada (async)."""
-    if from_currency.upper() == to_currency.upper():
-        return 1.0
-    if to_currency.upper() != "CAD":
-        return None
-
-    series = BOC_SERIES.get(from_currency.upper())
-    if not series:
-        return None
-
-    url = f"{VALET_BASE}/{series}/json"
-    async with httpx.AsyncClient() as client:
-        try:
-            resp = await client.get(url, params={"recent": 1}, timeout=5)
-            resp.raise_for_status()
-            parsed = _parse_valet_observation(resp.json(), series)
-            return parsed[0] if parsed else None
-        except Exception:
-            return None
-
-
 def fetch_rate_sync(from_currency: str, to_currency: str = "CAD") -> tuple[float, date] | None:
     """Fetch the latest FX rate from Bank of Canada synchronously."""
     if from_currency.upper() == to_currency.upper():
@@ -158,63 +136,6 @@ def get_rate_info_sync(
         }
 
     return {"rate": 1.0, "rate_date": None, "source": "fallback_1to1"}
-
-
-async def get_rate(from_currency: str, to_currency: str = "CAD", db: Session | None = None) -> float:
-    """
-    Get FX rate, checking DB cache first.
-
-    Returns 1.0 for CAD->CAD. Returns cached rate if fresh (today).
-    Fetches from BoC if stale or missing.
-    """
-    from_currency = from_currency.upper()
-    to_currency = to_currency.upper()
-
-    if from_currency == to_currency:
-        return 1.0
-
-    # Check cache
-    if db:
-        cached = (
-            db.query(FxRate)
-            .filter(
-                FxRate.from_currency == from_currency,
-                FxRate.to_currency == to_currency,
-                FxRate.rate_date == date.today(),
-            )
-            .first()
-        )
-        if cached:
-            return cached.rate
-
-    # Fetch fresh rate
-    rate = await fetch_rate(from_currency, to_currency)
-    if rate is None:
-        if db:
-            fallback = (
-                db.query(FxRate)
-                .filter(
-                    FxRate.from_currency == from_currency,
-                    FxRate.to_currency == to_currency,
-                )
-                .order_by(FxRate.rate_date.desc())
-                .first()
-            )
-            if fallback:
-                return fallback.rate
-        return 1.0
-
-    if db:
-        db.add(FxRate(
-            from_currency=from_currency,
-            to_currency=to_currency,
-            rate=rate,
-            rate_date=date.today(),
-            source="bank_of_canada",
-        ))
-        db.commit()
-
-    return rate
 
 
 def convert(amount: float, from_currency: str, rate: float) -> float:

@@ -24,6 +24,7 @@ class ChatBriefingRequest(BaseModel):
     end_date: date | None = None
     include_transactions: bool = False
     max_transactions: int = 25
+    redact_merchants: bool = False
 
 
 @router.post("")
@@ -53,8 +54,8 @@ async def chat_stream(req: ChatRequest, db: Session = Depends(get_db)):
 @router.post("/briefing")
 async def chat_briefing(req: ChatBriefingRequest, db: Session = Depends(get_db)):
     """Generate a UI-safe briefing through normal app auth."""
-    if req.period not in ("weekly",):
-        return {"error": "period must be 'weekly'", "summary": None}
+    if req.period not in ("daily", "weekly"):
+        return {"error": "period must be 'daily' or 'weekly'", "summary": None}
     if not provider.is_configured():
         return {"error": "AI provider not configured. Go to Settings to configure.", "summary": None}
 
@@ -64,10 +65,11 @@ async def chat_briefing(req: ChatBriefingRequest, db: Session = Depends(get_db))
         end_date=req.end_date,
         include_transactions=req.include_transactions,
         max_transactions=req.max_transactions,
+        redact_merchants=req.redact_merchants,
     )
 
     try:
-        summary = await generate_transaction_briefing(context)
+        summary = await generate_transaction_briefing(context, redact_merchants=req.redact_merchants)
     except httpx.HTTPError as exc:
         return {"error": f"AI provider request failed: {str(exc)[:200]}", "summary": None, "context": context}
     except RuntimeError as exc:
