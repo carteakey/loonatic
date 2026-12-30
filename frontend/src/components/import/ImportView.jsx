@@ -19,6 +19,8 @@ export default function ImportView() {
   const [targetAccountId, setTargetAccountId] = useState('');
   const [accounts, setAccounts] = useState([]);
   const [preview, setPreview] = useState(null);
+  const [wsPreview, setWsPreview] = useState(null);
+  const [wsWholePortfolio, setWsWholePortfolio] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
   const [previewing, setPreviewing] = useState(false);
   const pushToast = useStore((state) => state.pushToast);
@@ -41,6 +43,8 @@ export default function ImportView() {
     setSelectedFile(file);
     setResult(null);
     setPreview(null);
+    setWsPreview(null);
+    setWsWholePortfolio(false);
     if (tab === 'csv') {
       setPreviewing(true);
       try {
@@ -51,17 +55,35 @@ export default function ImportView() {
       setPreviewing(false);
       return;
     }
-    setImporting(true);
+    setPreviewing(true);
     try {
-      const data = await api.uploadWealthsimple(file);
+      setWsPreview(await api.previewWealthsimple(file));
+    } catch (e) {
+      setResult({ error: e.message });
+      pushToast({ type: 'error', text: `Import failed: ${e.message}` });
+    }
+    setPreviewing(false);
+  }, [tab, targetAccountId]);
+
+  const confirmWealthsimpleImport = async () => {
+    if (!selectedFile) return;
+    setImporting(true);
+    setResult(null);
+    try {
+      const data = await api.uploadWealthsimple(selectedFile, {
+        replaceScope: wsWholePortfolio ? 'whole_portfolio' : 'confirmed_pairs',
+      });
       setResult(data);
+      setWsPreview(null);
+      setWsWholePortfolio(false);
+      setSelectedFile(null);
       pushToast({ text: 'Wealthsimple import complete.' });
     } catch (e) {
       setResult({ error: e.message });
       pushToast({ type: 'error', text: `Import failed: ${e.message}` });
     }
     setImporting(false);
-  }, [tab, targetAccountId]);
+  };
 
   const confirmImport = async () => {
     if (!selectedFile) return;
@@ -71,6 +93,7 @@ export default function ImportView() {
       const data = await api.uploadCSV(selectedFile, targetAccountId || null);
       setResult(data);
       setPreview(null);
+      setSelectedFile(null);
       pushToast({ text: `Imported ${data.imported || 0} rows.` });
     } catch (e) {
       setResult({ error: e.message });
@@ -274,6 +297,65 @@ export default function ImportView() {
         </div>
       )}
 
+      {wsPreview && (
+        <div className="block import-preview mt-4" style={{ maxWidth: 560 }}>
+          <div className="block-title">Review Wealthsimple import</div>
+          <div className="muted mb-3" style={{ fontSize: 11 }}>
+            {wsPreview.type === 'holdings'
+              ? <>Holdings snapshot · {wsPreview.snapshot_dates?.join(', ')}</>
+              : <>Activity export · {wsPreview.parsed_rows} parsed rows</>}
+            {' · database writes: '}{wsPreview.writes_database ? 'yes' : 'no'}
+          </div>
+          {wsPreview.warnings?.map((warning) => <div key={warning} className="status-box" style={{ marginBottom: 8 }}>{warning}</div>)}
+          {wsPreview.accounts?.length > 0 && (
+            <table className="dense mb-3">
+              <thead>
+                <tr>
+                  <th scope="col">Account</th>
+                  <th scope="col" className="r" style={{ width: 110 }}>Positions</th>
+                  <th scope="col" className="r" style={{ width: 140 }}>Replaces existing</th>
+                </tr>
+              </thead>
+              <tbody>
+                {wsPreview.accounts.map((acct) => (
+                  <tr key={acct.account_id_hint || acct.account_name_hint || 'unassigned'}>
+                    <td>{acct.existing_account_name || acct.account_name_hint || acct.account_type_hint || acct.account_id_hint || 'Unassigned'}</td>
+                    <td className="num r">{acct.positions}</td>
+                    <td className="num r">{acct.removes_existing}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {wsPreview.preserved?.length > 0 && (
+            <div className="muted mb-3" style={{ fontSize: 11 }}>
+              Preserved: {wsPreview.preserved.map((p) => `${p.account_name || 'Unassigned'} on ${p.date} (${p.positions})`).join('; ')}
+            </div>
+          )}
+          {wsPreview.type === 'holdings' && (
+            <div className="mb-3">
+              <label style={{ fontSize: 12, display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                <input
+                  type="checkbox"
+                  checked={wsWholePortfolio}
+                  onChange={(e) => setWsWholePortfolio(e.target.checked)}
+                />
+                <span>Replace holdings for <strong>all</strong> accounts on these dates, not just the accounts in this file</span>
+              </label>
+              {wsWholePortfolio && (
+                <div className="status-box" style={{ marginTop: 8 }}>
+                  Whole-portfolio replacement deletes every Wealthsimple holding on the snapshot dates above, including accounts not in this file.
+                </div>
+              )}
+            </div>
+          )}
+          <div className="form-actions">
+            <button type="button" className="btn btn-primary" onClick={confirmWealthsimpleImport} disabled={importing || previewing}>Import</button>
+            <button type="button" className="btn btn-ghost" onClick={() => { setWsPreview(null); setWsWholePortfolio(false); setSelectedFile(null); }}>Cancel</button>
+          </div>
+        </div>
+      )}
+
       {importing && <div className="loading label mt-4">Importing…</div>}
 
       {result && (
@@ -293,6 +375,7 @@ export default function ImportView() {
                 {result.imported !== undefined && (
                   <>IMPORTED · {result.imported}{result.skipped ? ` · SKIPPED · ${result.skipped}` : ''}<br /></>
                 )}
+                {result.removed !== undefined && <>REMOVED · {result.removed}<br /></>}
                 {result.duplicates_skipped !== undefined && <>DUPLICATES · {result.duplicates_skipped}<br /></>}
                 {result.transfer_marked_count !== undefined && <>TRANSFERS MARKED · {result.transfer_marked_count}<br /></>}
                 {result.stale_accounts?.length > 0 && <>STALE SIMPLEFIN ACCOUNTS · {result.stale_accounts.length}</>}

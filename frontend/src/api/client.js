@@ -10,12 +10,7 @@ if (!localStorage.getItem('loonatic_token') && authToken) {
   localStorage.setItem('loonatic_token', authToken);
 }
 
-async function request(path, options = {}) {
-  const headers = { 'Content-Type': 'application/json', ...options.headers };
-  if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
-
+async function throwIfError(res) {
   if (res.status === 401) {
     localStorage.removeItem('loonatic_token');
     localStorage.removeItem('autofin_token');
@@ -26,15 +21,29 @@ async function request(path, options = {}) {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const errorMsg = data.detail || data.error || `HTTP Error ${res.status}`;
     // Optionally handle generic 422 validation details from FastAPI
     if (Array.isArray(data.detail)) {
       throw new Error(`Validation Error: ${data.detail[0]?.msg}`);
     }
-    throw new Error(errorMsg);
+    throw new Error(data.detail || data.error || `HTTP Error ${res.status}`);
   }
 
   return data;
+}
+
+async function request(path, options = {}) {
+  const headers = { 'Content-Type': 'application/json', ...options.headers };
+  if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+
+  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  return throwIfError(res);
+}
+
+async function uploadRequest(path, form) {
+  const headers = {};
+  if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+  const res = await fetch(`${API_BASE}${path}`, { method: 'POST', headers, body: form });
+  return throwIfError(res);
 }
 
 export const api = {
@@ -104,29 +113,24 @@ export const api = {
     form.append('file', file);
     if (accountId) form.append('account_id', accountId);
     if (bankHint) form.append('bank_hint', bankHint);
-    const headers = {};
-    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-    const res = await fetch(`${API_BASE}/import/csv`, { method: 'POST', headers, body: form });
-    return res.json();
+    return uploadRequest('/import/csv', form);
   },
   previewCSV: async (file, bankHint = null) => {
     const form = new FormData();
     form.append('file', file);
     if (bankHint) form.append('bank_hint', bankHint);
-    const headers = {};
-    if (authToken) headers.Authorization = `Bearer ${authToken}`;
-    const res = await fetch(`${API_BASE}/import/csv/preview`, { method: 'POST', headers, body: form });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.detail || `HTTP Error ${res.status}`);
-    return data;
+    return uploadRequest('/import/csv/preview', form);
   },
-  uploadWealthsimple: async (file) => {
+  previewWealthsimple: async (file) => {
     const form = new FormData();
     form.append('file', file);
-    const headers = {};
-    if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
-    const res = await fetch(`${API_BASE}/import/wealthsimple`, { method: 'POST', headers, body: form });
-    return res.json();
+    return uploadRequest('/import/wealthsimple/preview', form);
+  },
+  uploadWealthsimple: async (file, options = {}) => {
+    const form = new FormData();
+    form.append('file', file);
+    if (options.replaceScope) form.append('replace_scope', options.replaceScope);
+    return uploadRequest('/import/wealthsimple', form);
   },
   simpleFinStatus: () => request('/import/simplefin/status'),
   simpleFinSetup: (token) => request('/import/simplefin/setup', { method: 'POST', body: JSON.stringify({ setup_token: token }) }),

@@ -37,7 +37,9 @@ def test_parse_wealthsimple_holdings_21_col():
     assert h2["quantity"] == 10.0
     assert h2["book_value"] == 2466.00   # Book value (CAD)
     assert h2["market_value"] == 2740.00 # Market value (CAD)
-    assert h2["currency"] == "USD"
+    # The chosen values are the supplied CAD amounts, so the holding must be
+    # recorded as CAD — recording them as USD would re-multiply by the FX rate.
+    assert h2["currency"] == "CAD"
     assert h2["as_of_date"] == "2025-05-26"
     assert h2["account_type_hint"] == "TFSA"
 
@@ -223,3 +225,125 @@ def test_wealthsimple_import_endpoint_links_accounts_and_dedups(client, db, monk
     db.refresh(tfsa_acct)
     assert tfsa_acct.name == "TFSA — Self-Directed"
     assert tfsa_acct.balance == 1234.56
+
+
+def test_legacy_and_current_exports_agree_on_cad_total_without_double_fx():
+    """Legacy (CAD) and current (native USD) exports for the same position
+    must produce the same final CAD total — exactly one FX conversion."""
+    from backend.routers.holdings import _to_cad
+
+    legacy_csv = (
+        "Account Name,Account Type,Exchange,Security Type,Ticker,Security Name,Quantity,Market Price,Market Value,Book Value,Market Value (CAD),Book Value (CAD),Gain/Loss (CAD),Gain/Loss %,Asset Class,Sector,Country,Currency,In-house Fund,Maturity Date,Yield\n"
+        "TFSA,TFSA,NASDAQ,Stock,AAPL,Apple Inc.,10.0,200.00,2000.00,1800.00,2740.00,2466.00,274.00,11.11,Equity,Technology,US,USD,No,,\n"
+        '"As of 2025-05-26 10:00 GMT-04:00"\n'
+    )
+    headers, rows = _csv_to_rows(legacy_csv)
+    legacy = parse_holdings(headers, rows)[0]
+    assert legacy["currency"] == "CAD"
+    assert legacy["market_value"] == 2740.00
+
+    current_csv = (
+        "Account Name,Account Type,Account Classification,Account Number,Symbol,Exchange,MIC,Name,Security Type,Quantity,Position Direction,Market Price,Market Price Currency,Book Value (CAD),Book Value Currency (CAD),Book Value (Market),Book Value Currency (Market),Market Value,Market Value Currency,Market Unrealized Returns,Market Unrealized Returns Currency\n"
+        "TFSA,TFSA,Trade,ACCT001USD,AAPL,NASDAQ,XNAS,Apple Inc.,Stock,10.0,Long,200.00,USD,2466.00,CAD,1800.00,USD,2000.00,USD,200.00,USD\n"
+        '"As of 2025-05-26 10:00 GMT-04:00"\n'
+    )
+    headers, rows = _csv_to_rows(current_csv)
+    current = parse_holdings(headers, rows)[0]
+    assert current["currency"] == "USD"
+    assert current["market_value"] == 2000.00
+    assert current["book_value"] == 1800.00
+
+    fx_map = {"USD": {"rate": 1.37}}
+    legacy_cad = _to_cad(legacy["market_value"], legacy["currency"], fx_map)
+    current_cad = _to_cad(current["market_value"], current["currency"], fx_map)
+    assert legacy_cad == 2740.00
+    assert current_cad == 2740.00
+    # The old double-FX bug: CAD amount stored as USD, then multiplied again.
+    assert legacy_cad != 3753.80
+
+
+_HOLDINGS_HEADER = (
+    "Account Name,Account Type,Account Classification,Account Number,Symbol,Exchange,MIC,Name,"
+    "Security Type,Quantity,Position Direction,Market Price,Market Price Currency,"
+    "Book Value (CAD),Book Value Currency (CAD),Book Value (Market),Book Value Currency (Market),"
+    "Market Value,Market Value Currency,Market Unrealized Returns,Market Unrealized Returns Currency\n"
+)
+
+
+def _holdings_row(acct_num, acct_name, acct_type, symbol, qty=10):
+    return (
+        f"{acct_name},{acct_type},Trade,{acct_num},{symbol},TSX,XTSE,{symbol} Fund,ETF,"
+        f"{qty},Long,35,CAD,{qty * 32},CAD,{qty * 32},CAD,{qty * 35},CAD,{qty * 3},CAD\n"
+    )
+
+
+def test_wealthsimple_holdings_import_scopes_replacement_to_file_accounts(client, db, monkeypatch):
+    """Re-importing a one-account snapshot must not delete another account's
+    holdings on the same date; whole-portfolio scope requires explicit opt-in."""
+    from backend.config import settings
+    from backend.db.models import Account, Holding
+
+    monkeypatch.setattr(settings, "PASSWORD", "")
+
+    both_csv = (
+        _HOLDINGS_HEADER
+        + _holdings_row("ACCT-A", "TFSA", "TFSA", "XEQT")
+        + _holdings_row("ACCT-B", "RRSP", "RRSP", "VCN")
+        + '"As of 2026-11-30 19:51 GMT-05:00"\n'
+    )
+    r = client.post("/api/import/wealthsimple", files={"file": ("both.csv", both_csv.encode(), "text/csv")})
+    assert r.status_code == 200
+    assert r.json()["imported"] == 2
+
+    acct_a = db.query(Account).filter(Account.external_id == "ws:ACCT-A").first()
+    acct_b = db.query(Account).filter(Account.external_id == "ws:ACCT-B").first()
+    assert acct_a is not None and acct_b is not None
+
+    # Preview of a one-account file: writes nothing, reports B's removals and
+    # that A's same-date holdings are preserved.
+    b_only_csv = (
+        _HOLDINGS_HEADER
+        + _holdings_row("ACCT-B", "RRSP", "RRSP", "VCN", qty=12)
+        + '"As of 2026-11-30 19:51 GMT-05:00"\n'
+    )
+    preview = client.post("/api/import/wealthsimple/preview", files={"file": ("b.csv", b_only_csv.encode(), "text/csv")})
+    assert preview.status_code == 200
+    body = preview.json()
+    assert body["writes_database"] is False
+    assert body["snapshot_dates"] == ["2026-11-30"]
+    assert body["removals_total"] == 1
+    assert body["accounts"][0]["account_id_hint"] == "ACCT-B"
+    assert body["accounts"][0]["removes_existing"] == 1
+    assert len(body["preserved"]) == 1
+    assert body["preserved"][0]["account_id"] == acct_a.id
+    assert db.query(Holding).count() == 2
+
+    # Default commit replaces only the confirmed (account, date) pair.
+    r2 = client.post("/api/import/wealthsimple", files={"file": ("b.csv", b_only_csv.encode(), "text/csv")})
+    assert r2.status_code == 200
+    assert r2.json()["imported"] == 1
+    assert r2.json()["removed"] == 1
+    a_holdings = db.query(Holding).filter(Holding.account_id == acct_a.id).all()
+    b_holdings = db.query(Holding).filter(Holding.account_id == acct_b.id).all()
+    assert len(a_holdings) == 1
+    assert a_holdings[0].ticker == "XEQT"
+    assert len(b_holdings) == 1
+    assert b_holdings[0].quantity == 12
+
+    # Explicit whole-portfolio scope replaces every account on the date.
+    r3 = client.post(
+        "/api/import/wealthsimple",
+        files={"file": ("b.csv", b_only_csv.encode(), "text/csv")},
+        data={"replace_scope": "whole_portfolio"},
+    )
+    assert r3.status_code == 200
+    assert db.query(Holding).filter(Holding.account_id == acct_a.id).count() == 0
+    assert db.query(Holding).filter(Holding.account_id == acct_b.id).count() == 1
+
+    # Unknown scope is rejected instead of silently widening deletion.
+    r4 = client.post(
+        "/api/import/wealthsimple",
+        files={"file": ("b.csv", b_only_csv.encode(), "text/csv")},
+        data={"replace_scope": "everything"},
+    )
+    assert r4.status_code == 400
