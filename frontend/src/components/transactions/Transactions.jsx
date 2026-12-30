@@ -316,9 +316,9 @@ export default function Transactions() {
       )),
     }));
     try {
-      await api.updateTransaction(tx.id, { category: newCategory, save_rule: true });
-      setUndoState({ id: tx.id, previousCategory, merchant: tx.merchant });
-      showStatus('success', `Saved category for ${tx.merchant}.`);
+      await api.updateTransaction(tx.id, { category: newCategory, apply_to_merchant: false });
+      setUndoState({ id: tx.id, previousCategory, merchant: tx.merchant, newCategory, isSplitChild: Boolean(tx.parent_transaction_id) });
+      showStatus('success', `Category updated for this transaction (${tx.merchant}).`);
     } catch (e) {
       useStore.setState((s) => ({
         transactions: s.transactions.map((t) => (
@@ -333,12 +333,26 @@ export default function Transactions() {
     if (!undoState) return;
     setMutating(true);
     try {
-      await api.updateTransaction(undoState.id, { category: undoState.previousCategory, save_rule: false });
+      await api.updateTransaction(undoState.id, { category: undoState.previousCategory, apply_to_merchant: false });
       await refresh();
       showStatus('success', `Restored category for ${undoState.merchant}.`);
       setUndoState(null);
     } catch (e) {
       showStatus('error', `Undo failed: ${e.message}`);
+    }
+    setMutating(false);
+  };
+
+  const applyCategoryToMerchant = async () => {
+    if (!undoState) return;
+    setMutating(true);
+    try {
+      await api.updateTransaction(undoState.id, { category: undoState.newCategory, apply_to_merchant: true });
+      const { merchant, newCategory } = undoState;
+      setUndoState(null);
+      showStatus('success', `Merchant rule saved: ${merchant} → ${newCategory}.`);
+    } catch (e) {
+      showStatus('error', `Merchant rule failed: ${e.message}`);
     }
     setMutating(false);
   };
@@ -402,6 +416,22 @@ export default function Transactions() {
       await api.deleteTransaction(tx.id);
       await refresh();
       showStatus('success', 'Manual transaction deleted.');
+    } catch (e) {
+      showStatus('error', e.message);
+    }
+    setMutating(false);
+  };
+
+  const handleUnsplit = async (tx) => {
+    const parentId = tx.parent_transaction_id;
+    if (!parentId) return;
+    if (!window.confirm(`Unsplit "${tx.merchant}"? Allocations will be removed and the original transaction restored.`)) return;
+    setMutating(true);
+    setStatus(null);
+    try {
+      await api.unsplitTransaction(parentId);
+      await refresh();
+      showStatus('success', 'Transaction unsplit.');
     } catch (e) {
       showStatus('error', e.message);
     }
@@ -823,9 +853,16 @@ export default function Transactions() {
               </button>
             )}
             {undoState && status.type === 'success' && (
-              <button type="button" className="btn btn-sm btn-ghost" onClick={undoCategoryChange} disabled={mutating}>
-                <Undo2 size={12} /> Undo
-              </button>
+              <>
+                <button type="button" className="btn btn-sm btn-ghost" onClick={undoCategoryChange} disabled={mutating}>
+                  <Undo2 size={12} /> Undo
+                </button>
+                {!undoState.isSplitChild && (
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={applyCategoryToMerchant} disabled={mutating} title="Create a merchant rule so future imports use this category">
+                    Always apply to this merchant
+                  </button>
+                )}
+              </>
             )}
             <button type="button" className="icon-btn" onClick={() => setStatus(null)} aria-label="Dismiss status">
               <X size={11} />
@@ -1107,20 +1144,30 @@ export default function Transactions() {
                     <td className="num muted">{tx.currency || 'CAD'}</td>
                     <td>
                       <div className="row-actions">
-                        {isManual && (
+                        {isManual && tx.parent_transaction_id && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            onClick={() => handleUnsplit(tx)}
+                            title="Unsplit transaction"
+                            aria-label="Unsplit transaction"
+                            disabled={mutating}
+                          >
+                            <Undo2 size={12} />
+                          </button>
+                        )}
+                        {isManual && !tx.parent_transaction_id && (
                           <>
-                            {!tx.parent_transaction_id && (
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                onClick={() => setSplitTarget(tx)}
-                                title="Split transaction"
-                                aria-label="Split transaction"
-                                disabled={mutating}
-                              >
-                                <Split size={12} />
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={() => setSplitTarget(tx)}
+                              title="Split transaction"
+                              aria-label="Split transaction"
+                              disabled={mutating}
+                            >
+                              <Split size={12} />
+                            </button>
                             <button
                               type="button"
                               className="icon-btn"

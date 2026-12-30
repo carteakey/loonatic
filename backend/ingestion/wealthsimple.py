@@ -90,7 +90,12 @@ def parse_holdings(header_row: list[str], rows: list[list[str]]) -> list[dict]:
 
         book_cad = _parse_float(_safe_get(row, book_cad_idx, "0"))
         market_val = _parse_float(_safe_get(row, market_val_idx, "0"))
-        market_currency = _safe_get(row, market_val_currency_idx, "CAD").strip().strip('"').upper() or "CAD"
+        if market_val_cad_idx is not None:
+            # The chosen market value is the supplied Market Value (CAD) amount;
+            # record CAD so CAD-equivalent totals do not apply FX a second time.
+            market_currency = "CAD"
+        else:
+            market_currency = _safe_get(row, market_val_currency_idx, "CAD").strip().strip('"').upper() or "CAD"
 
         # Keep book_value and market_value in matching currencies when Market Value (CAD)
         # is absent (e.g., USD stocks in current Wealthsimple holdings reports).

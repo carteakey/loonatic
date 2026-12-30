@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 from backend.db.database import SessionLocal, get_db
 from backend.db.models import Transaction, CategoryRule, AppConfig, Account, AccountType, DataSource
 from backend.ingestion.categorizer import categorize_transactions, ai_categorize_batch
-from backend.ingestion.transfer_detector import redetect_transfers_in_db
+from backend.ingestion.transfer_detector import is_linked_transfer, redetect_transfers_in_db
 from backend.reporting import budget_transaction_query, detect_recurring
 
 router = APIRouter()
@@ -43,6 +43,7 @@ class TransactionUpdate(BaseModel):
     pending: bool | None = None
     normalized_merchant: str | None = None
     save_rule: bool = False
+    apply_to_merchant: bool = False
 
 
 class TransactionCreate(BaseModel):
@@ -442,7 +443,9 @@ def update_transaction(tx_id: int, update: TransactionUpdate, db: Session = Depe
     if update.category is not None:
         tx.category = update.category
         tx.category_reason = "manual"
-        if update.save_rule and tx.merchant:
+        # A merchant rule is written only on explicit opt-in; split allocations
+        # never create one because their category is allocation-specific.
+        if (update.save_rule or update.apply_to_merchant) and tx.merchant and not tx.parent_transaction_id:
             # Upsert rule
             rule = db.query(CategoryRule).filter(CategoryRule.pattern == tx.merchant).first()
             if rule:
@@ -534,6 +537,8 @@ def split_transaction(
         raise HTTPException(status_code=400, detail="Only manual transactions can be split")
     if tx.split_parent:
         raise HTTPException(status_code=400, detail="Transaction is already split")
+    if tx.parent_transaction_id:
+        raise HTTPException(status_code=400, detail="Split transactions cannot be split again; unsplit the group first")
     if any(not allocation.category.strip() for allocation in req.allocations):
         raise HTTPException(status_code=422, detail="Every split allocation needs a category")
     expected = round(tx.amount, 2)
@@ -583,10 +588,19 @@ def split_transaction(
 
 @router.post("/{tx_id}/unsplit")
 def unsplit_transaction(tx_id: int, db: Session = Depends(get_db)):
-    """Restore a split parent and remove its allocations as one atomic undo."""
-    parent = db.query(Transaction).filter(Transaction.id == tx_id).first()
-    if not parent:
+    """Restore a split parent and remove its allocations as one atomic undo.
+
+    Accepts either the parent ID or any allocation's ID (resolved via
+    ``parent_transaction_id``) so a child row can unsplit its group.
+    """
+    tx = db.query(Transaction).filter(Transaction.id == tx_id).first()
+    if not tx:
         raise HTTPException(status_code=404, detail="Transaction not found")
+    parent = tx
+    if tx.parent_transaction_id:
+        parent = db.query(Transaction).filter(Transaction.id == tx.parent_transaction_id).first()
+        if not parent:
+            raise HTTPException(status_code=404, detail="Split parent not found")
     if parent.source != DataSource.MANUAL:
         raise HTTPException(status_code=400, detail="Only manual transactions can be unsplit")
     if not parent.split_parent:
@@ -897,7 +911,8 @@ def _run_recategorize(db: Session, job_id: str | None = None):
                 "category_hint": tx.category if tx.category_reason == "provider_category" else None,
             }
             for tx in chunk
-            if tx.category_reason != "manual" or (tx.category or "Other") == "Other"
+            if not is_linked_transfer(tx.category, getattr(tx, "transfer_pair_id", None))
+            and (tx.category_reason != "manual" or (tx.category or "Other") == "Other")
         ]
         if not payload:
             if job_id:
@@ -910,7 +925,10 @@ def _run_recategorize(db: Session, job_id: str | None = None):
         by_id = {tx.id: tx for tx in chunk}
         for row in payload:
             tx = by_id.get(row["_id"])
-            if tx and tx.category != row["category"]:
+            # Transfer legs keep their category regardless of merchant rules:
+            # pair-linked rows via transfer_pair_id, and import-detected legs
+            # (stored as Transfer before pair ids are persisted) via category.
+            if tx and not is_linked_transfer(tx.category, getattr(tx, "transfer_pair_id", None)) and tx.category != row["category"]:
                 tx.category = row["category"]
                 tx.category_reason = row.get("category_reason") or "recategorized"
                 updated += 1

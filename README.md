@@ -169,9 +169,11 @@ npm test -- --run
 - SQLite DB at `~/.loonatic/loonatic.db` (host) or `/data/loonatic.db` (Docker).
 - Alembic upgrades the schema to the latest revision when the backend starts.
 - Download a timestamped backup any time from **Settings → Data → Download Backup**.
-- For Docker, cron a host-side copy:
+- Do not copy the live main DB file while the backend is running: in WAL mode, recent commits may exist only in `loonatic.db-wal`, so a plain file copy can miss them or be inconsistent. Download a consistent snapshot instead — **Settings → Data → Download Backup** (`GET /api/settings/export`) builds the backup with SQLite's `Connection.backup()` API and validates the snapshot before serving it; cron should save that download off-host. If you must use a file copy, stop the backend first, copy the DB, then restart it:
   ```bash
-  docker exec loonatic-backend-1 cp /data/loonatic.db /data/backups/loonatic-$(date +%F).db
+  docker compose stop backend
+  docker compose cp backend:/data/loonatic.db ./backups/loonatic-$(date +%F).db
+  docker compose start backend
   ```
 
 Before upgrading Loonatic, download a backup from Settings, stop the backend, and retain the backup until the upgraded app has been verified. For a local install that is already stopped:
