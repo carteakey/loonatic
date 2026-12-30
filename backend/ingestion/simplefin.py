@@ -147,6 +147,7 @@ class SimpleFinClient:
                 memo = (tx.get("memo") or "").strip() or None
                 pending = bool(tx.get("pending", False))
 
+                provider_tx_id = tx.get("id")
                 transactions.append({
                     "date": tx_date.isoformat(),
                     "amount": amount,
@@ -157,6 +158,7 @@ class SimpleFinClient:
                     "pending": pending,
                     "source": "simplefin",
                     "external_account_id": acct_id,
+                    "provider_tx_id": str(provider_tx_id) if provider_tx_id else None,
                 })
 
         return transactions

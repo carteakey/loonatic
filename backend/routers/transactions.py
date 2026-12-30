@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from backend.db.database import SessionLocal, get_db
 from backend.db.models import Transaction, CategoryRule, AppConfig, Account, AccountType, DataSource
 from backend.ingestion.categorizer import categorize_transactions, ai_categorize_batch
-from backend.ingestion.transfer_detector import redetect_transfers_in_db
+from backend.ingestion.transfer_detector import is_linked_transfer, redetect_transfers_in_db
 
 router = APIRouter()
 RECATEGORIZE_JOBS: dict[str, dict] = {}
@@ -941,7 +941,8 @@ def _run_recategorize(db: Session, job_id: str | None = None):
                 "category_hint": tx.category if tx.category_reason == "provider_category" else None,
             }
             for tx in chunk
-            if tx.category_reason != "manual" or (tx.category or "Other") == "Other"
+            if not is_linked_transfer(tx.category, getattr(tx, "transfer_pair_id", None))
+            and (tx.category_reason != "manual" or (tx.category or "Other") == "Other")
         ]
         if not payload:
             if job_id:
@@ -954,7 +955,10 @@ def _run_recategorize(db: Session, job_id: str | None = None):
         by_id = {tx.id: tx for tx in chunk}
         for row in payload:
             tx = by_id.get(row["_id"])
-            if tx and tx.category != row["category"]:
+            # Transfer legs keep their category regardless of merchant rules:
+            # pair-linked rows via transfer_pair_id, and import-detected legs
+            # (stored as Transfer before pair ids are persisted) via category.
+            if tx and not is_linked_transfer(tx.category, getattr(tx, "transfer_pair_id", None)) and tx.category != row["category"]:
                 tx.category = row["category"]
                 tx.category_reason = row.get("category_reason") or "recategorized"
                 updated += 1
