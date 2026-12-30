@@ -66,6 +66,7 @@ export const api = {
   createTransaction: (data) => request('/transactions', { method: 'POST', body: JSON.stringify(data) }),
   deleteTransaction: (id) => request(`/transactions/${id}`, { method: 'DELETE' }),
   splitTransaction: (id, allocations) => request(`/transactions/${id}/split`, { method: 'POST', body: JSON.stringify({ allocations }) }),
+  unsplitTransaction: (id) => request(`/transactions/${id}/unsplit`, { method: 'POST' }),
   getCategorySuggestions: (merchant) => request(`/transactions/category-suggestions?merchant=${encodeURIComponent(merchant || '')}`),
   bulkTransactions: (data) => request('/transactions/bulk', { method: 'POST', body: JSON.stringify(data) }),
   exportTransactionsUrl: (params = {}) => {
@@ -80,10 +81,6 @@ export const api = {
   updateAccount: (id, data) => request(`/transactions/accounts/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteAccount: (id) => request(`/transactions/accounts/${id}`, { method: 'DELETE' }),
   reinferAccountTypes: () => request('/transactions/accounts/reinfer-types', { method: 'POST' }),
-  redetectTransfers: (days = null) => {
-    const qs = days ? `?days=${days}` : '';
-    return request(`/transactions/redetect-transfers${qs}`, { method: 'POST' });
-  },
   getRecurring: () => request('/transactions/recurring'),
   exportDatabase: () => request('/settings/export'),
   getBriefingSchedule: () => request('/settings/briefing-schedule'),

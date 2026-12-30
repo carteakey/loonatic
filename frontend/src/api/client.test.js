@@ -33,4 +33,16 @@ describe('API client parameter generation', () => {
     expect(api.exportTransactionsUrl({ search: 'Cafe & Co', page: 0 })).toContain('search=Cafe+%26+Co&page=0');
     expect(api.splitTransaction).toBeTypeOf('function');
   });
+
+  it('exposes unsplit by parent id and has no dead transfer-rescan helper', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ status: 'unsplit' }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const { api } = await import('./client');
+    expect(api.redetectTransfers).toBeUndefined();
+    await api.unsplitTransaction(42);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:8000/api/transactions/42/unsplit',
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
 });
