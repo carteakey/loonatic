@@ -51,6 +51,7 @@ async def transaction_briefing(
         end_date=req.end_date,
         include_transactions=req.include_transactions,
         max_transactions=req.max_transactions,
+        redact_merchants=req.redact_merchants,
     )
 
     result = {
@@ -64,7 +65,7 @@ async def transaction_briefing(
         return result
 
     try:
-        result["summary"] = await generate_transaction_briefing(context)
+        result["summary"] = await generate_transaction_briefing(context, redact_merchants=req.redact_merchants)
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"AI provider request failed: {str(exc)[:200]}")
     except RuntimeError as exc:

@@ -1,4 +1,5 @@
 """Daily and weekly financial briefing generation."""
+import copy
 from collections import defaultdict
 from datetime import date, timedelta
 import json
@@ -9,6 +10,8 @@ from sqlalchemy.orm import Session
 from backend.ai import provider
 from backend.config import settings
 from backend.db.models import Account, AccountType, Transaction
+
+REDACTED_MERCHANT = "REDACTED"
 
 INVESTMENT_ACCOUNT_TYPES = {
     AccountType.TFSA,
@@ -62,6 +65,7 @@ def build_transaction_briefing_context(
     end_date: date | None = None,
     include_transactions: bool = False,
     max_transactions: int = 25,
+    redact_merchants: bool = False,
 ) -> dict:
     """Build deterministic transaction context for an LLM or external automator."""
     start, end = resolve_period(period, end_date)
@@ -103,10 +107,15 @@ def build_transaction_briefing_context(
         daily_spending[tx.date.isoformat()] += amount
 
     top_categories = _ranked_rows(category_totals, expenses, limit=8)
+    # Group and rank by the real merchant first, then mask display names so
+    # amounts/counts keep their per-merchant ranking without leaking identity.
     top_merchants = _ranked_rows(merchant_totals, expenses, limit=8)
-    largest_transactions = _largest_transactions(txs, limit=8)
+    if redact_merchants:
+        for row in top_merchants:
+            row["name"] = REDACTED_MERCHANT
+    largest_transactions = _largest_transactions(txs, limit=8, redact_merchants=redact_merchants)
     unusual_spending = _unusual_spending(category_totals, prev_txs, expenses)
-    recurring = _recurring_activity(db, start, end)
+    recurring = _recurring_activity(db, start, end, redact_merchants=redact_merchants)
     account_freshness = _account_freshness(db, end)
 
     context = {
@@ -133,27 +142,53 @@ def build_transaction_briefing_context(
         "account_freshness": account_freshness,
         "privacy": {
             "transactions_included": include_transactions,
+            "merchants_redacted": redact_merchants,
         },
     }
 
     if include_transactions:
         context["transactions"] = [
-            _transaction_row(tx)
+            _transaction_row(tx, redact_merchants=redact_merchants)
             for tx in txs[:max(0, min(max_transactions, 100))]
         ]
 
     return context
 
 
-async def generate_transaction_briefing(context: dict) -> str:
+def _apply_merchant_redaction_to_context(context: dict) -> dict:
+    """Return a copy with every merchant display field masked.
+
+    Defense in depth for the provider path: build_transaction_briefing_context
+    already masks when redact_merchants=True, but generation must never send
+    a raw merchant name even if a caller hands it an unredacted context.
+    Idempotent: masking an already-redacted context is a no-op.
+    """
+    redacted = copy.deepcopy(context)
+    for row in redacted.get("top_merchants") or []:
+        if isinstance(row, dict) and "name" in row:
+            row["name"] = REDACTED_MERCHANT
+    for key in ("largest_transactions", "transactions"):
+        for row in redacted.get(key) or []:
+            if isinstance(row, dict) and "merchant" in row:
+                row["merchant"] = REDACTED_MERCHANT
+    recurring = redacted.get("recurring_activity") or {}
+    for key in ("seen_this_period", "due_next_7_days"):
+        for row in recurring.get(key) or []:
+            if isinstance(row, dict) and "merchant" in row:
+                row["merchant"] = REDACTED_MERCHANT
+    return redacted
+
+
+async def generate_transaction_briefing(context: dict, redact_merchants: bool = False) -> str:
     """Generate a notification-ready briefing from deterministic context."""
     if not provider.is_configured():
         raise RuntimeError("AI provider not configured")
 
+    payload = _apply_merchant_redaction_to_context(context) if redact_merchants else context
     response = await provider.chat_completion(
         messages=[
             {"role": "system", "content": BRIEFING_SYSTEM_PROMPT},
-            {"role": "user", "content": f"Write the briefing from this JSON context:\n{json.dumps(context)}"},
+            {"role": "user", "content": f"Write the briefing from this JSON context:\n{json.dumps(payload)}"},
         ],
         temperature=0.2,
     )
@@ -164,11 +199,11 @@ def _merchant_name(tx: Transaction) -> str:
     return tx.normalized_merchant or tx.merchant or "Unknown"
 
 
-def _transaction_row(tx: Transaction) -> dict:
+def _transaction_row(tx: Transaction, redact_merchants: bool = False) -> dict:
     return {
         "date": tx.date.isoformat(),
         "amount": round(tx.amount, 2),
-        "merchant": _merchant_name(tx),
+        "merchant": REDACTED_MERCHANT if redact_merchants else _merchant_name(tx),
         "category": tx.category or "Other",
         "currency": tx.currency,
         "pending": bool(tx.pending),
@@ -188,10 +223,10 @@ def _ranked_rows(groups: dict[str, dict], total: float, limit: int) -> list[dict
     return sorted(rows, key=lambda row: row["amount"], reverse=True)[:limit]
 
 
-def _largest_transactions(txs: list[Transaction], limit: int) -> list[dict]:
+def _largest_transactions(txs: list[Transaction], limit: int, redact_merchants: bool = False) -> list[dict]:
     outflows = [tx for tx in txs if tx.amount < 0]
     outflows.sort(key=lambda tx: abs(tx.amount), reverse=True)
-    return [_transaction_row(tx) for tx in outflows[:limit]]
+    return [_transaction_row(tx, redact_merchants=redact_merchants) for tx in outflows[:limit]]
 
 
 def _unusual_spending(current_categories: dict[str, dict], prev_txs: list[Transaction], total: float) -> list[dict]:
@@ -216,7 +251,7 @@ def _unusual_spending(current_categories: dict[str, dict], prev_txs: list[Transa
     return sorted(rows, key=lambda row: row["amount"], reverse=True)[:5]
 
 
-def _recurring_activity(db: Session, start: date, end: date) -> dict:
+def _recurring_activity(db: Session, start: date, end: date, redact_merchants: bool = False) -> dict:
     lookback = end - timedelta(days=180)
     txs = (
         _budget_transaction_query(db)
@@ -249,7 +284,7 @@ def _recurring_activity(db: Session, start: date, end: date) -> dict:
             continue
         last = items[-1]
         row = {
-            "merchant": _merchant_name(last),
+            "merchant": REDACTED_MERCHANT if redact_merchants else _merchant_name(last),
             "avg_amount": round(abs(avg_amount), 2),
             "cadence_days": int(round(cadence)),
             "last_seen": last.date.isoformat(),
