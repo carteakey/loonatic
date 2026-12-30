@@ -1,6 +1,10 @@
 """Focused regression coverage for the promoted ledger safety backlog."""
 
+import sqlite3
+import tempfile
+from contextlib import closing
 from datetime import date
+from pathlib import Path
 
 from backend.config import DEFAULT_SECRET_KEY, secret_key_is_default, settings, warn_if_default_secret
 from backend.db.models import Account, AccountType, DataSource, Transaction
@@ -148,6 +152,42 @@ def test_backup_endpoint_returns_safe_errors(client, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "DB_PATH", str(corrupt))
     unavailable = client.get("/api/settings/export")
     assert unavailable.status_code == 503
+
+
+def test_backup_export_includes_wal_committed_rows_without_checkpoint(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "PASSWORD", "")
+    ledger_db = tmp_path / "ledger.db"
+    source = sqlite3.connect(str(ledger_db))
+    try:
+        assert source.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        source.execute("CREATE TABLE backup_probe (id INTEGER PRIMARY KEY, note TEXT NOT NULL)")
+        source.execute("INSERT INTO backup_probe (note) VALUES (?)", ("wal-row-1",))
+        source.execute("INSERT INTO backup_probe (note) VALUES (?)", ("wal-row-2",))
+        source.commit()
+        # Keep the writer connection open with no manual checkpoint: the
+        # committed rows live in the WAL file, so copying the main DB file
+        # alone would miss them. A backup-API snapshot must include them.
+        wal_file = Path(f"{ledger_db}-wal")
+        assert wal_file.is_file() and wal_file.stat().st_size > 0
+
+        monkeypatch.setattr(settings, "DB_PATH", str(ledger_db))
+        temp_snapshots_before = set(Path(tempfile.gettempdir()).glob("loonatic-backup-*.db"))
+        response = client.get("/api/settings/export")
+        assert response.status_code == 200
+
+        downloaded = tmp_path / "downloaded-backup.db"
+        downloaded.write_bytes(response.content)
+        with closing(sqlite3.connect(str(downloaded))) as backup:
+            assert backup.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+            assert backup.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+            rows = backup.execute("SELECT note FROM backup_probe ORDER BY id").fetchall()
+        assert rows == [("wal-row-1",), ("wal-row-2",)]
+
+        # The BackgroundTask must remove the served temporary snapshot.
+        leaked = set(Path(tempfile.gettempdir()).glob("loonatic-backup-*.db")) - temp_snapshots_before
+        assert leaked == set()
+    finally:
+        source.close()
 
 
 def test_csv_preview_does_not_write(client, db, monkeypatch):
